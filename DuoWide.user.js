@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DuoWide
 // @namespace    https://github.com/hyungchulc/duowide
-// @version      2.0.11
+// @version      2.0.12
 // @description  Lets web pages use the whole iPhone Duo outer screen in Safari, under the side strip, and keeps what you tap clear of the strip.
 // @author       hyungchulc
 // @homepageURL  https://github.com/hyungchulc/duowide
@@ -3180,6 +3180,28 @@
     return null;
   }
 
+  // A box the browser scrolls sideways holding one row of controls that the widened page just fits, its far end under
+  // the strip: nothing lies past that end yet, but room there (see the end of scanMovers) makes it scroll, and the
+  // reader swipes its last ones out as in any carousel. Google's filter tabs can fit the whole screen as the script
+  // looks (on some searches, or before the rest of the row has come in), and the row got room for good instead: its
+  // tabs run onto more lines, Search tools and Feedback stacked in a column of their own beside them, and kept so once
+  // the rest came in and the row scrolled after all (GitHub issue #4, 11-27). Only a row: a box on the way from the
+  // control laying what it holds on one line (a flex row that doesn't wrap, or words that don't), and the box that
+  // scrolls no taller than about two of its controls. A table in a box that scrolls sideways is laid out anew instead
+  // (see scanMovers), and a block of words or code keeps its lines.
+  const laysOneLine = (cs) => (/flex/.test(cs.display) && cs.flexWrap === "nowrap" && !/column/.test(cs.flexDirection)) || /^(nowrap|pre)$/.test(cs.whiteSpace);
+  function rowScroller(el, lo, hi) {
+    const tall = Math.max(2 * el.getBoundingClientRect().height, 2 * pt(TAP));
+    let line = false;
+    for (let e = up(el); e && e !== document.body; e = up(e)) {
+      const cs = getComputedStyle(e);
+      if (!/auto|scroll/.test(cs.overflowX)) { line = line || laysOneLine(cs); continue; }
+      const b = e.getBoundingClientRect();
+      return (line || laysOneLine(cs)) && b.height <= tall && (b.right > hi + 0.5 || b.left < lo - 0.5) ? e : null;
+    }
+    return null;
+  }
+
   // The box the browser scrolls sideways that a carousel's own arrow is laid over or beside, the arrow sitting in the
   // carousel's frame rather than in the box: a swipe brings every slide out from under the strip, so the arrow may
   // stay there.
@@ -4147,7 +4169,7 @@
         continue;
       }
       if (sideDoor(el)) { trace(el, "side door"); continue; }
-      const c = carouselOf(el) || scrollerBeside(el);
+      const c = carouselOf(el) || scrollerBeside(el) || rowScroller(el, lo, hi);
       if (c) carousels.add(c);
       if (c) trace(el, "carousel", c, inSlides(el, c) ? "swiped" : "its button");
       if (!c || !inSlides(el, c)) {
@@ -4220,7 +4242,7 @@
     // Not stuck any more once a row made room for it, or once it rides in a carousel (a row of tabs that ended before the
     // strip now slides them): it is swiped out from under the strip.
     const stillStuck = (el) => {
-      const c = carouselOf(el);
+      const c = carouselOf(el) || rowScroller(el, lo, hi);
       if (c && inSlides(el, c)) return false;
       return stuckControl(el);
     };
