@@ -1,5 +1,7 @@
 # DuoWide
 
+[![Featured on Engadget](https://img.shields.io/badge/Featured%20on-Engadget-black)](https://www.engadget.com/2329284/safari-extension-fix-iphone-duo-spacing-issues/)
+
 **Web pages that use the whole iPhone Duo outer screen in Safari.**
 
 ⭐ If you like DuoWide, please give it a **Star** at the top of this page. It helps other iPhone Duo users find it.
