@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DuoWide
 // @namespace    https://github.com/hyungchulc/duowide
-// @version      2.0.15
+// @version      2.0.16
 // @description  Lets web pages use the whole iPhone Duo outer screen in Safari, under the side strip, and keeps what you tap clear of the strip.
 // @author       hyungchulc
 // @homepageURL  https://github.com/hyungchulc/duowide
@@ -2063,6 +2063,8 @@
         holdBoxes();
         lookMs = performance.now() - lastFull;
         if (dbg && dbg.log) dbg.log.push([Math.round(lastFull), Math.round(lookMs)]);  // tests: when looks ran, how long
+        lookedOver(scanY - 3 * windowHeight(), scrollY + 6 * windowHeight());
+        moveAboveSoon();  // (once it stands still, see moveAbove)
       }
     } finally { thaw(); }
     if (changes) changes.takeRecords();  // its own restyling
@@ -4021,13 +4023,16 @@
     }).map(([b]) => b));
     return [...lineCounts(after)].some(([node, n]) => n > 1 && was.get(node) === 1 && !read.has(runIn(node)));
   };
-  // Photos that came out narrower. Making room for a control keeps every photo its size: a photo with a button on its
-  // corner keeps its width, and the button moves over it instead. Pictures a third of the page wide or less may give a
-  // little (a menu's grid of tiles brought inside).
+  // Photos that came out narrower or moved sideways. Making room for a control keeps every photo its size and its
+  // place: a photo with a button on its corner keeps its width, and the button moves over it instead. Apple's tiles lay
+  // their picture behind their words where the tile centers what it holds, so room in the tile for the pause button on
+  // its corner slid the picture three quarters of the strip's width toward the screen's other edge, past it, and the
+  // words with it (his screenshot, 12-09: "얘 왜 전체가 다 옮겨졌냐? 아이콘만이 아니라?"). Pictures a third of the page wide or
+  // less may give a little (a menu's grid of tiles brought inside).
   const shrunk = (before, after) => {
     const was = new Map(), big = (strip.full - (strip.side === "both" ? 2 : 1) * strip.gap) / 3;
-    for (const m of before) if (m.picture && m.q.width > big) was.set(m.node, m.q.width);
-    return after.some((m) => was.has(m.node) && m.q.width < was.get(m.node) - 1);
+    for (const m of before) if (m.picture && m.q.width > big) was.set(m.node, m.q);
+    return after.some((m) => { const q = was.get(m.node); return !!q && (m.q.width < q.width - 1 || Math.abs(m.q.left - q.left) > 1); });
   };
   // Something not seen in the row at all any more, that no swipe brings back: a row of the page's own that keeps to one
   // line hides what no longer fits on it (a greeting and an account button wrapping onto a line their box cuts off).
@@ -4091,11 +4096,11 @@
   // between paragraphs given room, in their column, comes in with them. With DuoWide-WideText on, the reader would
   // rather have more words on a line: those on the right run on under the strip as pictures do, all but the ones around
   // a link of theirs that it covers, which come in for the link to be pressed.
-  // Returns the blocks of words it found, on one line and on several, and how it gives one room. With `below` (a height
-  // in the window), only the blocks that start that far down or further, up to the screens a look covers ahead, so
-  // that nothing that shows changes (see fitAhead).
-  function fitLines(band, usable, below = null) {
-    const { lo, hi } = band, { right, both, onScreen, hidden, need, covered } = reach(band, below === null ? undefined : [below, 6 * windowHeight()]);
+  // Returns the blocks of words it found, on one line and on several, and how it gives one room. In a pass over part of
+  // the page that does not show (see pastShown), only the blocks there, so that nothing that shows changes (see
+  // fitAhead).
+  function fitLines(band, usable, pass = null) {
+    const { lo, hi } = band, { right, both, onScreen, hidden, need, covered } = reach(band, pass ? pass.words : undefined);
     const { single, multi, long } = lineBlocks(hidden, onScreen);
     const wide = right && wideText();
     let lasting = new Map([...multi, ...single]);
@@ -4131,7 +4136,7 @@
       lasting = new Map([...lasting].sort((a, b) => depth(a[0]) - depth(b[0])));
     }
     const giveRoom = (block, nodes, link) => {
-      if (!usable(block) || (below !== null && block.getBoundingClientRect().top < below)) return;
+      if (!usable(block) || (pass && !pass.clear(block.getBoundingClientRect()))) return;
       const b = block.getBoundingClientRect(), was = textBox(nodes, block), held = heldText(block);
       const px = need(b);
       // Words held to a few lines end before the strip as a narrower box: a page places the "more" laid over their
@@ -4152,10 +4157,10 @@
       insets.set(block, nodes);
       if ("box-shadow" in room.props) { shades.set(block, { gap: room.gap ?? px, h: block.getBoundingClientRect().height }); shadeSizes.observe(block); }
     };
-    // (Below what shows, nothing that shows moves: the page is not scrolled under a moving finger, which would lose
-    // the finger its hold (WebKit clears it with any scroll a script asks for that lands), or a glide, which would
-    // lose ground.)
-    let anchor = lasting.size && below === null ? anchorNow() : null;
+    // (Not in a pass: below what shows, nothing that shows moves, and the page is not scrolled under a moving finger,
+    // which would lose the finger its hold (WebKit clears it with any scroll a script asks for that lands), or a glide,
+    // which would lose ground. Above it, the pass holds the page once, at its end, see moveAbove.)
+    let anchor = lasting.size && !pass ? anchorNow() : null;
     for (const [block, nodes] of lasting) giveRoom(block, nodes, wide);
     // Pictures in a column of words end where its words do. Its paragraphs given room, a picture between them ran on
     // under the strip, and the column had two right edges, the picture's frame and caption past the words (namu.wiki's
@@ -4172,9 +4177,9 @@
       for (const box of column.children) {
         if (insets.has(box) || framed(box)) continue;
         const r = box.getBoundingClientRect();
-        if (!onScreen(r) || !hidden(r.left, r.right) || (below !== null && r.top < below)) continue;
+        if (!onScreen(r) || !hidden(r.left, r.right) || (pass && !pass.clear(r))) continue;
         if (!rows.some((q) => Math.abs(q.left - r.left) < 1 && Math.abs(q.right - r.right) < 1) || !pictured(box, r) || !usable(box) || sideBySide(column)) continue;
-        if (!anchor && below === null) anchor = anchorNow();
+        if (!anchor && !pass) anchor = anchorNow();
         if (narrowed(box, r, need(r))) insets.set(box, []);
       }
     }
@@ -4258,11 +4263,11 @@
     return false;
   }
 
-  function scanMovers(band, boxes, below = null) {
-    // (With `below`, a pass ahead of the page as it scrolls down: over what lies below the part shown, a few screens of
-    // it, what is in place already left as it is, see moveAhead.)
-    const ahead = below !== null;
-    const { lo, hi, min, max } = band, { right, both, toRight, onScreen, hidden, need, covered, near } = reach(band, ahead ? [below, below + 3 * windowHeight()] : undefined), full = max - min;
+  function scanMovers(band, boxes, pass = null) {
+    // (With `pass`, a pass over part of the page that does not show, a few screens below it as the page goes down or
+    // above what the look covered while it stands still, what is in place already left as it is: see pastShown.)
+    const ahead = pass !== null;
+    const { lo, hi, min, max } = band, { right, both, toRight, onScreen, hidden, need, covered, near } = reach(band, ahead ? pass.span : undefined), full = max - min;
     const trace = dbg && dbg.trace ? (el, ...why) => dbg.trace.push([el, ...why]) : () => {};  // tests: why something stayed
     // A row that made room at the last look and has since grown taller than a row (see rowsOf) keeps that room while it
     // stands so: Apple's nav bar stands as tall as the screen under the menu or search it opens over itself, its search
@@ -4292,6 +4297,7 @@
       insets.delete(row);
       roomed.delete(row);
     }
+    const had = new Set(roomed.keys());  // (what this look gives for good is not in it: see the end)
     if (!ahead) {
       anew.clear();
       scanY = aheadY = scrollY;
@@ -4397,7 +4403,7 @@
     }
 
     // Text first (see fitLines).
-    const { single, multi, giveRoom } = fitLines(band, usable, below);
+    const { single, multi, giveRoom } = fitLines(band, usable, pass);
 
     // Read everything first and write afterwards, so the page lays out a few times per look, not once per item.
     // linked: words around a link under the strip; tabled: what is under the strip in a table
@@ -4422,10 +4428,10 @@
       }
       return false;
     };
-    unseen = new Set();
+    if (!ahead) unseen = new Set();  // (a pass adds those it finds to the look's, which it would otherwise lose track of)
     for (const el of [...document.querySelectorAll(CONTROL), ...iconButtons(band)]) {
       // Most are clear of the strip: that is the quickest thing to look at.
-      if (!stuckControl(el) || (ahead && el.getBoundingClientRect().top < below)) continue;
+      if (!stuckControl(el) || (ahead && !pass.clear(el.getBoundingClientRect()))) continue;
       // One inside another stuck one moves with it. Inside one that shows (a card that is a link), a button of its own
       // on its edge (a "more" over its clamped lines, a bookmark) is pressed on its own; a link in it (a list row's
       // nickname) stays with it, as the small words at the end of a row do. In a region the keyboard reaches (see
@@ -4588,7 +4594,7 @@
           const fresh = now && worse(overlaps(loose(seen), null, true), overlaps(loose(now), null, true)), split = now && broken(loose(seen), loose(now)), small = now && shrunk(seen, now);
           const lost = now && gone(loose(seen), loose(now)), left = apart(el, parts);
           if (left) behind = true;
-          trace(el, "pad", row, narrow ? "narrowed" : "padded", moved ? "moved" : "not moved", same ? "" : "text rewrapped", split ? "words broken" : "", small ? "picture shrunk" : "", lost ? "gone from sight" : "", left ? "drawn apart" : "", cut ? "colors cut short" : "", now && (fresh ? "new overlap" : "no new overlap"), dbg && dbg.trace && now && fresh ? newPairs(seen, now, null, true) : "");
+          trace(el, "pad", row, narrow ? "narrowed" : "padded", moved ? "moved" : "not moved", same ? "" : "text rewrapped", split ? "words broken" : "", small ? "picture shrunk or moved" : "", lost ? "gone from sight" : "", left ? "drawn apart" : "", cut ? "colors cut short" : "", now && (fresh ? "new overlap" : "no new overlap"), dbg && dbg.trace && now && fresh ? newPairs(seen, now, null, true) : "");
           if (moved && same && now && !fresh && !split && !small && !lost && !left && !cut) {
             pads.push({ el: row, ...room });
             padded.add(row);
@@ -4697,7 +4703,7 @@
           const a = row.getBoundingClientRect(), now = marks(row, a.top, a.bottom), left = apart(el, parts), cut = cutShort(colors);
           const stuck = stillStuck(el), narrow = !!now && squeezed(seen, now, c), split = !!now && broken(seen, now);
           trace(el, "room for good", row, run ? "run onto more lines" : "", stuck ? "still stuck" : "in", kept.every(unchanged) ? "" : "text rewrapped", narrow ? "words squeezed" : "",
-            split ? "words broken" : "", now && shrunk(seen, now) ? "picture shrunk" : "", now && gone(seen, now) ? "gone from sight" : "", left ? "drawn apart" : "", cut ? "colors cut short" : "",
+            split ? "words broken" : "", now && shrunk(seen, now) ? "picture shrunk or moved" : "", now && gone(seen, now) ? "gone from sight" : "", left ? "drawn apart" : "", cut ? "colors cut short" : "",
             now ? (worse(overlaps(seen, null, true), overlaps(now, null, true)) ? "new overlap" : "no new overlap") : "too much to read");
           const fits = !stuck && !left && kept.every(unchanged) && now && !split && !shrunk(seen, now) && !gone(seen, now) && !worse(overlaps(seen, null, true), overlaps(now, null, true));
           if (fits && !cut && !narrow) {
@@ -4839,7 +4845,7 @@
             if (pr.left + dx < Math.max(lo, sb.left) - 0.5 || pr.right + dx > Math.min(hi, sb.right) + 0.5) continue;
             const s = shiftOf(p, ps, dx);
             for (const [k, v] of Object.entries(s.props)) setProp(p, k, v, "");
-            along.push({ el: p, ...s });
+            along.push({ el: p, ...s, with: g });
           }
           if (along.length) now = marks(scope || document.body, r.top, r.bottom);
         }
@@ -4966,13 +4972,23 @@
     // made room for another after it (Apple's nav bar: its list of links padded for the bag, then the bar holding the
     // list ended before the strip for the menu button laid against the bar's end), and what is in the row then moves
     // twice, by its own room and the box's: the search and bag buttons landed a strip's width short of the menu button
-    // (his recording, 11-02). Such a row gives its room back if what it brought in stays in with the box's room alone,
-    // its words as they were, and nothing in it lands on anything else or goes.
+    // (his recording, 11-02). So do the rows that made room and the groups that slid over inside a box given room for
+    // good at this look, as the last thing for a control nothing else brought in: DC's comment form narrowed its
+    // password field and slid its submit button over for themselves, then ended before the strip for good for its
+    // comment box, too wide for either, and the two stood a strip's width short of where the form's room alone put them
+    // until the next look did so a second later (his recording, 12-09: "그 마지막으로 깔끔하게 된게 맞는거임 중간에
+    // 줄어들어있는게 이상한거"). Such a row gives its room back, and such a group its place, if what it brought in stays
+    // in with the box's room alone, its words as they were, and nothing in it lands on anything else or goes.
+    const grown = [...roomed.keys()].filter((row) => !had.has(row));
+    const around = (el) => {
+      const o = pads.find((p) => !p.by && p.el !== el && p.el.contains(el));
+      return o ? o.el : grown.find((row) => row !== el && roomed.has(row) && row.contains(el)) || null;
+    };
     for (const m of [...pads]) {
-      if (m.by || !pads.some((o) => o !== m && !o.by && o.el !== m.el && o.el.contains(m.el))) continue;
+      if (m.by || !around(m.el)) continue;
       const b = m.el.getBoundingClientRect(), seen = marks(m.el, b.top, b.bottom), kept = wrapped(m.el);
       if (!seen) continue;
-      const inside = items.filter((el) => m.el.contains(el) && !stillStuck(el));
+      const inside = items.filter((el) => (m.el.contains(el) || el.contains(m.el)) && !stillStuck(el));
       unsetProps(m.el, Object.keys(m.props));
       const a = m.el.getBoundingClientRect(), now = marks(m.el, a.top, a.bottom);
       const back = !!now && inside.every((el) => !stillStuck(el)) && kept.every(unchanged) && !worse(overlaps(seen, null, true), overlaps(now, null, true)) &&
@@ -4997,6 +5013,25 @@
       trace(row, "room for good", row, back ? "given back: a box around it made room" : "kept: a box around it made room, not enough");
       if (back) { insets.delete(row); roomed.delete(row); continue; }
       for (const [p, v] of Object.entries(props)) setProp(row, p, v, "");
+    }
+    // (A group goes back with the buttons that came along with it and the words that made way for it.)
+    for (const s of [...shifts]) {
+      const box = !s.with && shifts.includes(s) && around(s.el);
+      if (!box) continue;
+      const mine = [s, ...shifts.filter((o) => o.with === s.el)], made = pads.filter((m) => m.by === s.el);
+      const r = s.el.getBoundingClientRect(), seen = marks(box, r.top, r.bottom);
+      if (!seen) continue;
+      const inside = items.filter((el) => mine.some((o) => o.el.contains(el)) && !stillStuck(el));
+      for (const o of [...mine, ...made]) unsetProps(o.el, Object.keys(o.props));
+      const now = marks(box, r.top, r.bottom);
+      const back = !!now && inside.every((el) => !stillStuck(el)) && !worse(overlaps(seen, null, true), overlaps(now, null, true)) && !broken(seen, now) && !gone(seen, now);
+      trace(s.el, "shift", s.el, back ? "given back: a box around it made room" : "kept: a box around it made room, not enough");
+      if (back) {
+        for (const o of mine) shifts.splice(shifts.indexOf(o), 1);
+        for (const m of made) pads.splice(pads.indexOf(m), 1);
+        continue;
+      }
+      for (const o of [...mine, ...made]) for (const [p, v] of Object.entries(o.props)) setProp(o.el, p, v, "");
     }
     for (const m of shifts) unsetProps(m.el, Object.keys(m.props));
 
@@ -5079,14 +5114,21 @@
     if (moving()) refixAllSoon(); else refix(true);
   }
   // How far down the window what shows ends, and a little more: Safari's bars, laid over the page, may grow back or
-  // shrink away as it scrolls.
+  // shrink away as it scrolls. (And how far up it starts, less as much.)
   const belowShown = () => Math.max(windowHeight(), window.visualViewport ? visualViewport.offsetTop + visualViewport.height : 0) + windowHeight() / 4;
+  const aboveShown = () => Math.min(0, window.visualViewport ? visualViewport.offsetTop : 0) - windowHeight() / 4;
+  // A pass of the look's over part of the page that does not show, past `edge` (a height in the window): below it going
+  // down, above it going up; its controls over `span`, its lines of words over `words`. What reaches past `edge` into
+  // what shows is left as it is.
+  const pastShown = (up, edge, span, words = span) => ({ up, edge, span, words, clear: (r, slack = 0) => (up ? r.bottom <= edge + slack : r.top >= edge - slack) });
+  const belowPass = (below = belowShown()) => pastShown(false, below, [below, below + 3 * windowHeight()], [below, 6 * windowHeight()]);
 
   // A page scrolled on past the screens the last look covered brought its words up under the strip, and they came in
   // only once it stopped: a long glide down an article, its paragraphs running past the strip for seconds (his GitHub
   // page, 11-02). Going down, the lines a few screens on are fitted as it goes, a couple of screens at a time, all of
-  // them below what shows, so nothing that shows changes while the page moves. Going up is left to the look: room given
-  // above what shows would push it down.
+  // them below what shows, so nothing that shows changes while the page moves. Not going up: room given above what
+  // shows pushes it down, and holding it where it was takes a scroll, which a glide would lose ground to. Above, the
+  // page is put in place while it stands still instead (see moveAbove).
   let aheadFrame = 0;
   function fitAhead() {
     if (aheadFrame) return;
@@ -5094,7 +5136,7 @@
       aheadFrame = 0;
       if (!strip || !document.body || passing()) return;
       frozen = new Map();
-      try { fitLines(clearBand(), wordsIn, belowShown()); } finally { thaw(); }
+      try { fitLines(clearBand(), wordsIn, belowPass()); } finally { thaw(); }
       if (changes) changes.takeRecords();  // its own restyling
     });
   }
@@ -5113,32 +5155,88 @@
       movesFrame = requestAnimationFrame(() => {
         movesFrame = 0;
         if (!strip || strip.side === "both" || !document.body || passing()) return;
-        const t0 = performance.now(), below = belowShown(), shown = shownBoxes(below);
-        const was = { insets: new Map(insets), roomed: new Map(roomed), early: new Set(early), shades: new Map(shades), ends: new Map(ends), movers: movers.slice() };
-        frozen = new Map();
-        journal = new Map();
-        let kept = false, notes = null, why = "";
-        try {
-          scanMovers(clearBand(), new Set([...bars].filter((b) => b.isConnected && !pages.has(b))), below);
-          const above = [...journal.keys()].find((el) => el.isConnected && el.getBoundingClientRect().top < below - 0.5);
-          const moved = above ? null : shown.find(([el, q]) => !sameBox(el, q, below));
-          kept = !above && !moved;
-          if (dbg && dbg.ahead && !kept) why = (above ? "touched above " : "moved ") + nameOf(above || moved[0]);
-        } finally {
-          notes = journal;
-          journal = null;
-          if (!kept) putBack(notes, was);
-          thaw();
-        }
-        if (changes) changes.takeRecords();  // its own restyling
-        if (dbg && dbg.ahead) dbg.ahead.push([Math.round(scrollY), Math.round(below), kept, notes.size, why, Math.round(performance.now() - t0)]);  // tests: what each pass kept, why not, how long
+        const t0 = performance.now(), y = scrollY, pass = belowPass(), shown = shownBoxes();
+        const { kept, why, boxes } = tryPass(pass, (touched) => {
+          const above = touched.find((el) => !pass.clear(el.getBoundingClientRect(), 0.5));
+          const moved = above ? null : shown.find(([el, q]) => !sameBox(el, q, pass));
+          return above ? "touched above " + nameOf(above) : moved ? "moved " + nameOf(moved[0]) : "";
+        });
+        if (kept) lookedOver(y + pass.span[0], y + pass.span[1]);
+        if (dbg && dbg.ahead) dbg.ahead.push([Math.round(scrollY), Math.round(pass.edge), kept, boxes, why, Math.round(performance.now() - t0)]);  // tests: what each pass kept, why not, how long
       });
     });
   }
+
+  // Above the screens a look covered, the page is put in place while it stands still, a few screens at a time from
+  // there up to its top, each time held where it was in the same frame, as a look holds it (see keepAnchor): opened
+  // partway down (a link to one comment, Safari loading a page again where it had been read) and then scrolled back up
+  // past those screens, a page brought its comments' buttons up under the strip, and they slid in only once it had
+  // stopped and the next look came (12-09, his word on putting them in place going up as well: "해놓는게 맞을듯?"). A
+  // pass that would change what shows, other than by what grows above it, is put back whole, the page where it was,
+  // and left to the look; none runs while a finger is on the page or it moves.
+  // What has been looked over around where the page was last looked at, in the page's own heights: the screens the look
+  // covered, those above them put in place since and those below put in place on the way down. A look away from that
+  // starts it over (a page taken far at once: its scroll bar dragged, a link within it followed).
+  let lookedTop = 0, lookedBottom = 0, aboveTimer = 0;
+  function lookedOver(top, bottom) {
+    if (bottom < lookedTop - 1 || top > lookedBottom + 1) [lookedTop, lookedBottom] = [top, bottom];
+    else [lookedTop, lookedBottom] = [Math.min(lookedTop, top), Math.max(lookedBottom, bottom)];
+  }
+  function moveAboveSoon(ms = 100) {
+    clearTimeout(aboveTimer);
+    aboveTimer = setTimeout(moveAbove, ms);
+  }
+  function moveAbove() {
+    aboveTimer = 0;
+    if (!strip || strip.side !== "right" || !document.body || passing() || lookMs > 80 || lookedTop <= 0) return;
+    // (Still a while: a glide whose scrolls the page heard late, its thread busy, would lose ground to the scroll that
+    // holds the page.)
+    if (touching || performance.now() - lastScroll < 500 || movesFrame || aheadFrame) { moveAboveSoon(250); return; }
+    if (keyboardUp() || revealing()) { moveAboveSoon(1000); return; }  // (Safari scrolls a field taking the keyboard into view: see revealing)
+    const H = windowHeight(), edge = aboveShown(), top = lookedTop - scrollY;
+    if (top > edge) return;  // (just above what shows, it waits for the look)
+    // (Held by a box that starts in what shows and scrolls with the page: all that shows moves down with it.)
+    const scrolls = (el) => { for (let e = el; e && e !== document.body; e = up(e)) if (/fixed|sticky/.test(getComputedStyle(e).position)) return false; return true; };
+    const shown = shownBoxes(), held = shown.find(([el, q]) => q.top >= 0 && q.height >= 1 && scrolls(el));
+    if (!held) return;
+    const t0 = performance.now(), y = scrollY, pass = pastShown(true, edge, [top - 3 * H, Math.min(top + H / 2, edge)]);
+    const { kept, why, boxes } = tryPass(pass, (touched) => {
+      keepAnchor({ el: held[0], top: held[1].top });
+      const below = touched.find((el) => !pass.clear(el.getBoundingClientRect(), 0.5));
+      const moved = below ? null : shown.find(([el, q]) => !sameBox(el, q, pass));
+      return below ? "touched below " + nameOf(below) : moved ? "moved " + nameOf(moved[0]) : "";
+    });
+    const d = scrollY - y;
+    if (!kept) { if (d) scrollTo({ left: wide ? scrollX : pinX(), top: y, behavior: "instant" }); }
+    else if (d) { scanY += d; aheadY += d; holdY += d; seenY += d; lookedBottom += d; }  // (as far down as the page they stand for)
+    lookedTop = y + pass.span[0];  // (a pass put back leaves those screens to the look)
+    const ms = performance.now() - t0;
+    if (dbg && dbg.above) dbg.above.push([Math.round(y), Math.round(pass.span[0]), kept, boxes, why, Math.round(ms), Math.round(d)]);  // tests: what each pass kept, why not, how long, how far the page was held
+    if (lookedTop > 0) moveAboveSoon(Math.max(100, 3 * ms));
+  }
+
+  // A pass, kept only if `check`, given the boxes it touched, finds nothing wrong once it has run (it says what is):
+  // otherwise each style it set and the look's records are put back as they were.
+  function tryPass(pass, check) {
+    const was = { insets: new Map(insets), roomed: new Map(roomed), early: new Set(early), shades: new Map(shades), ends: new Map(ends), movers: movers.slice() };
+    frozen = new Map();
+    journal = new Map();
+    let why = "failed", notes = null;
+    try {
+      scanMovers(clearBand(), new Set([...bars].filter((b) => b.isConnected && !pages.has(b))), pass);
+      why = check([...journal.keys()].filter((el) => el.isConnected));
+    } finally {
+      notes = journal;
+      journal = null;
+      if (why) putBack(notes, was);
+      thaw();
+    }
+    if (changes) changes.takeRecords();  // its own restyling
+    return { kept: !why, why, boxes: notes.size };
+  }
   // What shows: the boxes on top at a grid of points across the part shown, with two of the boxes around each, and where.
-  // (One that runs on below what shows, an article around the comments, may grow there: its part that shows stays.)
-  function shownBoxes(below) {
-    const out = new Map(), { lo, hi } = clearBand(), bottom = Math.min(below, windowHeight());
+  function shownBoxes() {
+    const out = new Map(), { lo, hi } = clearBand(), bottom = windowHeight();
     for (let y = 4; y < bottom; y += Math.max(24, bottom / 14)) {
       for (let x = lo + 4; x < hi; x += Math.max(24, (hi - lo) / 7)) {
         for (let e = document.elementFromPoint(x, y), i = 0; e && e !== document.body && e !== document.documentElement && i < 3; e = e.parentElement, i++) {
@@ -5149,11 +5247,18 @@
     return [...out];
   }
   const nameOf = (e) => e.localName + (typeof e.className === "string" && e.className.trim() ? "." + e.className.trim().split(/\s+/).slice(0, 2).join(".") : "");
-  const sameBox = (el, q, below) => {
+  // Whether a box that showed before a pass is where it was, as large. (One running on from what shows into the part the
+  // pass went over, an article around the comments, may grow there: its part that shows stays. One around a bar fixed in
+  // view, itself far off at the page's top (Clien's header, 12-09), shows neither before nor after: held over what grew
+  // above, it moved with the page, and that put the pass back.)
+  const sameBox = (el, q, pass) => {
     if (!el.isConnected) return false;
-    const r = el.getBoundingClientRect();
-    return Math.abs(r.left - q.left) < 0.5 && Math.abs(r.top - q.top) < 0.5 && Math.abs(r.width - q.width) < 0.5 &&
-      (Math.abs(r.height - q.height) < 0.5 || (q.bottom >= below && r.bottom >= below));
+    const r = el.getBoundingClientRect(), tall = Math.abs(r.height - q.height) < 0.5;
+    const shows = (b) => b.bottom > aboveShown() && b.top < belowShown();
+    if (!shows(q) && !shows(r)) return true;
+    if (Math.abs(r.left - q.left) >= 0.5 || Math.abs(r.width - q.width) >= 0.5) return false;
+    return pass.up ? Math.abs(r.bottom - q.bottom) < 0.5 && (tall || (q.top <= pass.edge && r.top <= pass.edge))
+      : Math.abs(r.top - q.top) < 0.5 && (tall || (q.bottom >= pass.edge && r.bottom >= pass.edge));
   };
   // Back to how it all was before the pass: each box's styles and what we keep of them, and the look's records.
   function putBack(notes, was) {
@@ -5211,7 +5316,7 @@
       };
       if (!came.some(reaches)) return;
       frozen = new Map();
-      try { fitLines(band, wordsIn, below); } finally { thaw(); }
+      try { fitLines(band, wordsIn, below === null ? null : belowPass(below)); } finally { thaw(); }
       if (changes) changes.takeRecords();  // its own restyling
     });
   }
