@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DuoWide
 // @namespace    https://github.com/hyungchulc/duowide
-// @version      2.0.14
+// @version      2.0.15
 // @description  Lets web pages use the whole iPhone Duo outer screen in Safari, under the side strip, and keeps what you tap clear of the strip.
 // @author       hyungchulc
 // @homepageURL  https://github.com/hyungchulc/duowide
@@ -1745,7 +1745,18 @@
   // page holds its own. (Read back as it is laid down, no layout: a margin reads as laid out, so margins are left as
   // they are.)
   const SIDES = /^(padding-(left|right)|max-width)$/;
+  // While a pass ahead of the page runs (see moveAhead), what each box had before the pass touched it, so that all of the
+  // pass can be put back: box -> prop -> [its style's value, priority, our saved entry or none].
+  let journal = null;
+  function note(el, prop) {
+    let m = journal.get(el);
+    if (!m) journal.set(el, (m = new Map()));
+    if (m.has(prop)) return;
+    const saved = fixed.get(el);
+    m.set(prop, [el.style.getPropertyValue(prop), el.style.getPropertyPriority(prop), saved && prop in saved ? saved[prop].slice() : undefined]);
+  }
   function setProp(el, prop, value, priority = "important") {
+    if (journal) note(el, prop);
     freeze(el);
     let saved = fixed.get(el);
     if (!saved) fixed.set(el, (saved = {}));
@@ -1768,6 +1779,7 @@
     freeze(el);
     for (const prop of props) {
       if (!(prop in saved)) continue;
+      if (journal) note(el, prop);
       const [value, priority] = saved[prop];
       if (value) el.style.setProperty(prop, value, priority);
       else el.style.removeProperty(prop);
@@ -2049,7 +2061,8 @@
         pin();
         scanMovers(band, boxes);
         holdBoxes();
-        if (dbg && dbg.log) dbg.log.push([Math.round(lastFull), Math.round(performance.now() - lastFull)]);  // tests: when looks ran, how long
+        lookMs = performance.now() - lastFull;
+        if (dbg && dbg.log) dbg.log.push([Math.round(lastFull), Math.round(lookMs)]);  // tests: when looks ran, how long
       }
     } finally { thaw(); }
     if (changes) changes.takeRecords();  // its own restyling
@@ -3890,7 +3903,12 @@
         continue;
       }
       const control = node.matches(CONTROL);
-      const picture = /^(img|svg|video|canvas|iframe|embed|object)$/.test(node.localName) || /url\(/.test(getComputedStyle(node).backgroundImage);
+      // (A picture drawn through a mask counts as one drawn as a background: a box painting its color through an icon's
+      // shape. Naver Cafe's hearts are so drawn, and a column of a comment's buttons slid in over its words, its heart
+      // on them, unseen (his screenshot, 12-08: "여기 글자랑 아이콘이 겹치는데").)
+      const ns = getComputedStyle(node);
+      const picture = /^(img|svg|video|canvas|iframe|embed|object)$/.test(node.localName) || /url\(/.test(ns.backgroundImage) ||
+        (["maskImage", "webkitMaskImage"].some((k) => /url\(/.test(ns[k] || "")) && (painted(ns.backgroundColor) || ns.backgroundImage !== "none"));
       // A component that draws its insides where they can't be read: all of its box counts, as words if it is big.
       const sealed = !!node.shadowRoot || (node.localName.includes("-") && !node.firstElementChild && !/\S/.test(node.textContent));
       if (sealed && !control) {
@@ -4058,7 +4076,7 @@
     const toRight = (r) => (both ? r.right - hi >= lo - r.left : right);
     // A place to press that shows too little of itself beside the strip to be pressed (see stuckControl).
     const covered = (r) => Math.min(r.right, hi) - Math.max(r.left, lo) < Math.min(pt(TAP), r.width * 0.7) - 0.5;
-    return { right, both, toRight, onScreen, hidden, need, covered };
+    return { right, both, toRight, onScreen, hidden, need, covered, near };
   }
 
   // Text first: on the left it changes the page's height, so the rest is measured after it. A strip on the left hides
@@ -4240,16 +4258,24 @@
     return false;
   }
 
-  function scanMovers(band, boxes) {
-    const { lo, hi, min, max } = band, { right, both, toRight, onScreen, hidden, need, covered } = reach(band), full = max - min;
+  function scanMovers(band, boxes, below = null) {
+    // (With `below`, a pass ahead of the page as it scrolls down: over what lies below the part shown, a few screens of
+    // it, what is in place already left as it is, see moveAhead.)
+    const ahead = below !== null;
+    const { lo, hi, min, max } = band, { right, both, toRight, onScreen, hidden, need, covered, near } = reach(band, ahead ? [below, below + 3 * windowHeight()] : undefined), full = max - min;
     const trace = dbg && dbg.trace ? (el, ...why) => dbg.trace.push([el, ...why]) : () => {};  // tests: why something stayed
     // A row that made room at the last look and has since grown taller than a row (see rowsOf) keeps that room while it
     // stands so: Apple's nav bar stands as tall as the screen under the menu or search it opens over itself, its search
     // and bag buttons hidden, and a look then gave the room back; closing it, they faded in under the strip and jumped
     // over at the next look (his recordings, 11-02 and 11-03). Once a row again, it is looked at as any other.
-    const standing = movers.filter((m) => m.row && m.el.isConnected && m.el.getBoundingClientRect().height > 160);
-    for (const m of movers) if (!standing.includes(m)) unsetProps(m.el, Object.keys(m.props));
-    movers = standing;
+    // What was put in place further up or down than this look reaches stays so too, until a look reaches it again: taken
+    // back, a cafe's comments at the top came into view under the strip as the page was scrolled back up to them from
+    // the end of the list, and slid in only once the page had stopped and the next look came (his recording, 12-09).
+    if (!ahead) {
+      const standing = movers.filter((m) => m.el.isConnected && ((m.row && m.el.getBoundingClientRect().height > 160) || !near(m.el.getBoundingClientRect())));
+      for (const m of movers) if (!standing.includes(m)) unsetProps(m.el, Object.keys(m.props));
+      movers = standing;
+    }
     // Room for good is one look's choice, kept: the control it brought in is no longer under the strip, so no later look
     // asks whether a row around it could now make room instead. A page widened as it comes is first looked at before
     // its fonts have come (see firstFrame), its labels in wider letters than it will show them in: a header's two
@@ -4259,18 +4285,20 @@
     // 좌우 완벽함 근데 애초에 작은거에서 열면 위아래로 됨"). So what was given for good while the page or its fonts were
     // still coming is handed back at the look after they have come and decided anew there, as on a page fitted afresh,
     // the page held where it was. What is given on a page that has come stays for good, as before.
-    const again = [...anew].filter((row) => roomed.has(row));
+    const again = ahead ? [] : [...anew].filter((row) => roomed.has(row));
     const stood = again.length ? anchorNow() : null;
     for (const row of again) {
       if (row.isConnected) unsetProps(row, Object.keys(roomed.get(row)));
       insets.delete(row);
       roomed.delete(row);
     }
-    anew.clear();
-    scanY = aheadY = scrollY;
-    scanTops = new WeakMap();
-    aheadTops = new WeakMap();
-    holdTops = new WeakMap();
+    if (!ahead) {
+      anew.clear();
+      scanY = aheadY = scrollY;
+      scanTops = new WeakMap();
+      aheadTops = new WeakMap();
+      holdTops = new WeakMap();
+    }
     // A field shows all of itself, its frame as well where the page draws that on a box just around it rather than on the
     // field (a border round a sign-in form's field): that box comes inside whole.
     const frameOf = (el) => {
@@ -4306,7 +4334,7 @@
     // sit on its own edges where the script can't move them (see playerOf). Pictures that move run under the strip; one
     // in a fixed box goes with it. A component may lay one in its own open inside: a wiki's video is a picture with a
     // play button that turns into its frame there when pressed, under the strip until the next look.
-    for (const el of [document, ...shadows].flatMap((root) => [...root.querySelectorAll(MEDIA)])) {
+    for (const el of ahead ? [] : [document, ...shadows].flatMap((root) => [...root.querySelectorAll(MEDIA)])) {
       const player = playerOf(el);
       if (!player || insets.has(player) || !usable(player)) continue;
       const pr = player.getBoundingClientRect();
@@ -4369,7 +4397,7 @@
     }
 
     // Text first (see fitLines).
-    const { single, multi, giveRoom } = fitLines(band, usable);
+    const { single, multi, giveRoom } = fitLines(band, usable, below);
 
     // Read everything first and write afterwards, so the page lays out a few times per look, not once per item.
     // linked: words around a link under the strip; tabled: what is under the strip in a table
@@ -4397,7 +4425,7 @@
     unseen = new Set();
     for (const el of [...document.querySelectorAll(CONTROL), ...iconButtons(band)]) {
       // Most are clear of the strip: that is the quickest thing to look at.
-      if (!stuckControl(el)) continue;
+      if (!stuckControl(el) || (ahead && el.getBoundingClientRect().top < below)) continue;
       // One inside another stuck one moves with it. Inside one that shows (a card that is a link), a button of its own
       // on its edge (a "more" over its clamped lines, a bookmark) is pressed on its own; a link in it (a list row's
       // nickname) stays with it, as the small words at the end of a row do. In a region the keyboard reaches (see
@@ -4486,7 +4514,7 @@
         if (outer && slide(outer, el)) tablesIn.add(outer);
       }
       for (const [block, nodes] of linked) if (![...tablesIn].some((t) => t.contains(block))) giveRoom(block, nodes, true);
-      keepAnchor(at);
+      if (!ahead) keepAnchor(at);
     }
     const items = [...stuck].sort(before);
     // Not stuck any more once a row made room for it, or once it rides in a carousel (a row of tabs that ended before the
@@ -4690,7 +4718,7 @@
     };
     let held = anchorNow(), grew = false;
     for (const el of items) if (stillStuck(el) && !alike.has(el) && forGood(el)) grew = true;
-    if (grew || stood) keepAnchor(stood || held);
+    if (!ahead && (grew || stood)) keepAnchor(stood || held);
 
     // What still sits under the strip slides over with its group, so icons that sit together keep their places.
     const groups = new Set(items.filter(stillStuck).map((el) => groupOf(el, lo, hi, full)));
@@ -4902,7 +4930,7 @@
       pads.push(pad);
       padded.add(pad.el);
     }
-    if (grew) keepAnchor(held);
+    if (!ahead && grew) keepAnchor(held);
     // Room that ends some of its row's colors before the strip (see colorsOf) is taken after all for a control that could
     // not slide over: it can be pressed, the colors ending as they did before they were watched. What slid over inside
     // that room gives its place back, the room bringing it in as well (it would move twice), or the room isn't taken.
@@ -4923,7 +4951,7 @@
       if (good) { roomFor(row, props); grew = true; }
       else { pads.push({ el: row, props }); padded.add(row); }
     }
-    if (grew) keepAnchor(held);
+    if (!ahead && grew) keepAnchor(held);
     // Room that hides some of its row (see gone) is the last resort, for a control nothing else brought in: the page
     // itself hides those on a phone that narrow, and the control can be pressed.
     for (const [el, { row, again }] of lossy) {
@@ -4982,7 +5010,7 @@
     for (const m of pads) if (m.by) unsetProps(m.el, Object.keys(m.props));
     // (Beside another window, at either end that lies under a strip.)
     const endsOf = (b) => (both ? [true, false] : [right]).map((R) => [R, Math.min(strip.gap, R ? b.right - hi : lo - b.left)]).filter(([, px]) => px >= 1);
-    for (const [c, { want, props }] of [...ends]) {
+    for (const [c, { want, props }] of ahead ? [] : [...ends]) {
       if (!c.isConnected) { ends.delete(c); continue; }
       const b = c.getBoundingClientRect(), now = endsOf(b);
       if (framed(c) || away(b) || (now.length === want.length && now.every(([R, px], i) => want[i][0] === R && Math.abs(want[i][1] - px) < 1))) continue;
@@ -5069,6 +5097,81 @@
       try { fitLines(clearBand(), wordsIn, belowShown()); } finally { thaw(); }
       if (changes) changes.takeRecords();  // its own restyling
     });
+  }
+
+  // Going down, the controls a few screens on are put in place as the page goes too, as the words are, so that they come
+  // into view where they will stay: a comment's column of buttons stood under the strip as the comments scrolled up into
+  // view, then over the words beside it, and slid in only once the glide had ended and the look came (his word, 12-08:
+  // "느린게 그 하트랑 그게 옮겨지는게 느리단거"). Only what lies below the part shown, and what is in place already stays
+  // as it is; the page isn't scrolled. A pass that would change anything that shows, or touch a box that starts above
+  // what shows, is put back whole: the look does that part once the page stops. A frame after the words' pass, and not
+  // on a page whose look takes long, which would hitch the glide (Naver's home, a quarter of a second).
+  let movesFrame = 0, lookMs = 0;
+  function moveAhead() {
+    if (movesFrame || lookMs > 80) return;
+    movesFrame = requestAnimationFrame(() => {
+      movesFrame = requestAnimationFrame(() => {
+        movesFrame = 0;
+        if (!strip || strip.side === "both" || !document.body || passing()) return;
+        const t0 = performance.now(), below = belowShown(), shown = shownBoxes(below);
+        const was = { insets: new Map(insets), roomed: new Map(roomed), early: new Set(early), shades: new Map(shades), ends: new Map(ends), movers: movers.slice() };
+        frozen = new Map();
+        journal = new Map();
+        let kept = false, notes = null, why = "";
+        try {
+          scanMovers(clearBand(), new Set([...bars].filter((b) => b.isConnected && !pages.has(b))), below);
+          const above = [...journal.keys()].find((el) => el.isConnected && el.getBoundingClientRect().top < below - 0.5);
+          const moved = above ? null : shown.find(([el, q]) => !sameBox(el, q, below));
+          kept = !above && !moved;
+          if (dbg && dbg.ahead && !kept) why = (above ? "touched above " : "moved ") + nameOf(above || moved[0]);
+        } finally {
+          notes = journal;
+          journal = null;
+          if (!kept) putBack(notes, was);
+          thaw();
+        }
+        if (changes) changes.takeRecords();  // its own restyling
+        if (dbg && dbg.ahead) dbg.ahead.push([Math.round(scrollY), Math.round(below), kept, notes.size, why, Math.round(performance.now() - t0)]);  // tests: what each pass kept, why not, how long
+      });
+    });
+  }
+  // What shows: the boxes on top at a grid of points across the part shown, with two of the boxes around each, and where.
+  // (One that runs on below what shows, an article around the comments, may grow there: its part that shows stays.)
+  function shownBoxes(below) {
+    const out = new Map(), { lo, hi } = clearBand(), bottom = Math.min(below, windowHeight());
+    for (let y = 4; y < bottom; y += Math.max(24, bottom / 14)) {
+      for (let x = lo + 4; x < hi; x += Math.max(24, (hi - lo) / 7)) {
+        for (let e = document.elementFromPoint(x, y), i = 0; e && e !== document.body && e !== document.documentElement && i < 3; e = e.parentElement, i++) {
+          if (!out.has(e)) out.set(e, e.getBoundingClientRect());
+        }
+      }
+    }
+    return [...out];
+  }
+  const nameOf = (e) => e.localName + (typeof e.className === "string" && e.className.trim() ? "." + e.className.trim().split(/\s+/).slice(0, 2).join(".") : "");
+  const sameBox = (el, q, below) => {
+    if (!el.isConnected) return false;
+    const r = el.getBoundingClientRect();
+    return Math.abs(r.left - q.left) < 0.5 && Math.abs(r.top - q.top) < 0.5 && Math.abs(r.width - q.width) < 0.5 &&
+      (Math.abs(r.height - q.height) < 0.5 || (q.bottom >= below && r.bottom >= below));
+  };
+  // Back to how it all was before the pass: each box's styles and what we keep of them, and the look's records.
+  function putBack(notes, was) {
+    for (const [el, m] of notes) {
+      let saved = fixed.get(el);
+      for (const [prop, [value, priority, entry]] of m) {
+        if (value) el.style.setProperty(prop, value, priority);
+        else el.style.removeProperty(prop);
+        if (entry) { if (!saved) fixed.set(el, (saved = {})); saved[prop] = entry; }
+        else if (saved) delete saved[prop];
+      }
+      if (saved && !Object.keys(saved).length) fixed.delete(el);
+    }
+    for (const k of shades.keys()) if (!was.shades.has(k)) shadeSizes.unobserve(k);
+    for (const [map, old] of [[insets, was.insets], [roomed, was.roomed], [shades, was.shades], [ends, was.ends]]) { map.clear(); for (const [k, v] of old) map.set(k, v); }
+    early.clear();
+    for (const k of was.early) early.add(k);
+    movers = was.movers;
   }
 
   // Words that come in run under the strip until that look, and would be seen to re-wrap once it comes (an article
@@ -5309,7 +5412,7 @@
         // A few screens on, look for the next ones once it stops. Going down, the lines further on are fitted as it goes
         // (see fitAhead).
         if (Math.abs(scrollY - scanY) > 2 * windowHeight()) refixAllSoon(0);
-        if (scrollY - aheadY > 2 * windowHeight()) { aheadY = scrollY; fitAhead(); }
+        if (scrollY - aheadY > 2 * windowHeight()) { aheadY = scrollY; fitAhead(); moveAhead(); }
         if (Math.abs(scrollY - holdY) > 2 * windowHeight()) { holdSoon(scrollY > holdY); holdY = scrollY; }  // (either way)
         refixSoon(300);
         return;
