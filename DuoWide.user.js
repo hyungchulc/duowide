@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DuoWide
 // @namespace    https://github.com/hyungchulc/duowide
-// @version      2.0.13
+// @version      2.0.14
 // @description  Lets web pages use the whole iPhone Duo outer screen in Safari, under the side strip, and keeps what you tap clear of the strip.
 // @author       hyungchulc
 // @homepageURL  https://github.com/hyungchulc/duowide
@@ -1739,12 +1739,19 @@
     }
   }
 
+  // A rule of the page's own marked !important wins over a box's style without the mark: Hyundai Card holds the sides of
+  // its paragraphs with classes (pd_x12: padding 12px on each side, !important), so the room given a centered line
+  // never took and the line ran on under the strip (12-08). Room on a box's sides that doesn't take so is held as the
+  // page holds its own. (Read back as it is laid down, no layout: a margin reads as laid out, so margins are left as
+  // they are.)
+  const SIDES = /^(padding-(left|right)|max-width)$/;
   function setProp(el, prop, value, priority = "important") {
     freeze(el);
     let saved = fixed.get(el);
     if (!saved) fixed.set(el, (saved = {}));
     if (!(prop in saved)) saved[prop] = [el.style.getPropertyValue(prop), el.style.getPropertyPriority(prop)];
     el.style.setProperty(prop, value, priority);
+    if (!priority && SIDES.test(prop) && /^[\d.]+px$/.test(value) && Math.abs(parseFloat(getComputedStyle(el).getPropertyValue(prop)) - parseFloat(value)) > 0.01) el.style.setProperty(prop, value, "important");
     saved[prop][2] = styleOf(el, prop);  // (ours, as it reads back: see taken)
   }
   const styleOf = (el, prop) => el.style.getPropertyValue(prop) + "!" + el.style.getPropertyPriority(prop);
@@ -3504,6 +3511,25 @@
     return true;
   }
 
+  // A block whose words run on into the strip that holds, besides them, only more blocks of words in the page's flow (a
+  // list under a list item, a footnote under its line): room taken out of it narrows those as it does its own lines,
+  // and they would need the room as much. Hyundai Card's terms are such list items, and their lines ran on under the
+  // strip while the plain ones around them ended before it (his word, 12-08: "이 사이트 문제있는디?"). Not one holding
+  // pictures, players, tables, fields or buttons, or boxes laid out side by side or out of the flow: room would squeeze
+  // those.
+  const LAID = "img, picture, video, iframe, embed, object, canvas, svg, table, input, select, textarea, button";
+  const FLOW = /^(block|list-item|flow-root)$/;
+  function wordsAround(block, depth = 0) {
+    const bs = getComputedStyle(block);
+    if (!FLOW.test(bs.display) || (depth > 0 && (bs.float !== "none" || /absolute|fixed/.test(bs.position))) || depth > 3) return false;
+    for (const c of block.children) {
+      const d = getComputedStyle(c).display;
+      if (d === "none" || d === "contents" || d.startsWith("inline") || c.localName === "br") continue;
+      if (c.getBoundingClientRect().height > 30 && !wordsAround(c, depth + 1)) return false;
+    }
+    return depth > 0 || ![...block.querySelectorAll(LAID)].some((m) => m.getBoundingClientRect().height > 30);
+  }
+
   // Blocks whose text runs into the strip, with the text nodes that flow in them: on one line, or on several.
   function lineBlocks(hidden, onScreen) {
     const display = new Map();
@@ -3551,11 +3577,12 @@
       if (b.height < 6) continue;  // text kept for screen readers
       const t = textBox(nodes, block);
       if (!t || !hidden(t.left, t.right)) continue;
-      if (t.lines === 1) { if (b.height <= 160) single.set(block, nodes); continue; }
+      if (t.lines === 1 && b.height <= 160) { single.set(block, nodes); continue; }
       // Running text is wide and stays inside its block; words stacked in a narrow box or pushed out of it are an
       // icon's label kept for screen readers. Many lines of it around pictures are an article's body.
       if (b.width < 100 || t.left < b.left - 2 || t.right > b.right + 2) continue;
-      if (textOnly(block)) multi.set(block, nodes);
+      if (t.lines === 1) { if (wordsAround(block)) multi.set(block, nodes); continue; }
+      if (textOnly(block) || wordsAround(block)) multi.set(block, nodes);
       else if (t.lines >= 4) long.set(block, nodes);
     }
     return { single, multi, long };
