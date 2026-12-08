@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DuoWide
 // @namespace    https://github.com/hyungchulc/duowide
-// @version      2.0.12
+// @version      2.0.13
 // @description  Lets web pages use the whole iPhone Duo outer screen in Safari, under the side strip, and keeps what you tap clear of the strip.
 // @author       hyungchulc
 // @homepageURL  https://github.com/hyungchulc/duowide
@@ -234,6 +234,7 @@
   let scaled = false; // the reader has zoomed the page, so WebKit keeps its scale itself (see sleep)
   let byReader = false; // the zoom the page shows is the reader's own, a pinch or a double tap (see unzoom)
   let asleep = false; // the page's own viewport is back while it is hidden (see sleep)
+  let plain = false;  // a look in view found no strip: the page is in its own layout on a window that has none (see lasts)
 
   // n points in the page's CSS pixels (see scales); TAP, EDGE and the scroll bar's TRACK are in points.
   const pt = (n) => n / (strip ? strip.zoom : 1);
@@ -324,6 +325,50 @@
     clearTimeout(stillTimer);
     stillTimer = setTimeout(consider, Math.min(100, Math.max(16, still - (t - shapeSince), least - (t - waitingSince))));  // (asked again when due)
     return false;
+  }
+
+  // A page in its own layout on a window with no strip (the unfolded screen) keeps it while it is hidden and through a
+  // size that doesn't last, as a widened page keeps its widening (see passing): as Safari goes to the background iOS
+  // lays the page out at other sizes to picture it, the folded screen's among them on the unfolded phone, and the page,
+  // nothing holding it, was widened for the picture at once. Safari came back to the unfolded window with the folded
+  // screen's tag on the page, 466 across a window 867 wide, until the page was let go again a moment later, slid
+  // sideways by then (his log, 12-08, the page let go on the unfolded screen at 35.6s: "45.7s apply right w466 h438",
+  // "52.1s restore", and again at 62.4s and 68.9s, each time Safari was left for some seconds; scrollX 57 after). So a
+  // page a look in view has found with no strip is not widened while it is hidden, and a strip read on the folded
+  // screen's side then must read the same a moment later in a frame Safari draws: it draws none for a page in the
+  // background, and tells the page of its window's size before a frame (the sizes may come before the page is said to
+  // be hidden, see unzoom). Folding the phone widens the page that moment later. A page as it first comes goes by what
+  // it finds, and one beside another window waits as that window does (see heldStill).
+  const STAY = 200;
+  let stayFor = "", stayNo = 0, staying = false, stayed = false;  // the strip waited on; which wait; whether it runs; a frame after it is being drawn
+  function lasts(s) {
+    const now = `${s.side} ${s.width} ${Math.round(s.gap)}`;
+    if (stayed && now === stayFor) return true;
+    if (staying && now === stayFor) return false;
+    stayFor = now;
+    staying = true;
+    const mine = ++stayNo;
+    setTimeout(() => requestAnimationFrame(() => {
+      if (stayNo !== mine) return;
+      staying = false;
+      stayed = true;
+      try { consider(); } finally { stayed = false; }
+    }), STAY);
+    return false;
+  }
+  const noStay = () => { stayFor = ""; staying = false; stayNo++; };
+  // Should Safari still draw the page that moment after the picture's size has come, the page is widened for it all
+  // the same, and said to be hidden only then (how long before the sizes may come isn't known; the wait of a turn, 0.75
+  // seconds, has kept a widened page through Safari's leaving, see lasting). So a page said to be hidden within a
+  // second of being widened so takes its own layout back there, out of view (as a page asleep does, see sleep), and is
+  // widened as it shows again where the screen is the folded one after all.
+  const SOON = 1000;
+  let plainAt = 0;  // when the page was widened out of its own layout on a window with no strip, if it was
+  function takenBack() {
+    if (!strip || !plainAt || performance.now() - plainAt > SOON) return false;
+    restore();
+    plain = true;
+    return true;
   }
 
   const sameTag = (a, b) => [...parse(a)].sort().join() === [...parse(b)].sort().join();
@@ -419,8 +464,10 @@
     }
     if (wrote.has(content)) { theirsBack(); content = meta.getAttribute("content") || ""; }  // (ours, see theirs)
     if (!fitsPhone(content)) return;
-    const s = detect();
-    if (s && (s.side !== "both" || heldStill())) apply(content, s);
+    const s = detect(), seen = document.visibilityState !== "hidden";
+    if (!s) { if (seen) plain = true; noStay(); tuckSoon(); return; }
+    if (plain && (!seen || (s.side !== "both" && (!fillsScreen() || !lasts(s))))) return;  // (see lasts, takenBack)
+    if (s.side !== "both" || heldStill()) apply(content, s);
   }
 
   // A page that keeps putting its own content back on its tag, over and over at once, gets it to keep (see ownTag):
@@ -478,6 +525,11 @@
 
   function apply(content, s) {
     unfix();
+    untuck();
+    edgeNo++;  // (held where it is widened from here on, see leftEdge)
+    plainAt = plain ? performance.now() : 0;
+    plain = false;
+    noStay();
     orig = content;
     strip = s;
     shape = screenShape();
@@ -516,6 +568,8 @@
   }
 
   function restore() {
+    const held = !!strip && !yielded && !(wide && touchedAt > wideSince);  // (see leftEdge)
+    wide = false;
     if (own) {
       own.remove();
       own = null;
@@ -533,6 +587,149 @@
     ownBar(false);
     document.documentElement.removeAttribute(MARK);
     scriptWidth(null);
+    if (held) leftEdge();
+    tuckSoon();
+  }
+
+  // A page let go may be left slid sideways, where its own layout runs past the window's edge. Widened, it is laid out
+  // across the folded screen and held at the left edge of its own layout (see pin); let go on a window that isn't the
+  // folded screen (the phone unfolded under it, or the folded screen's sizes read for a while on the unfolded one, see
+  // lasts), Safari lays it out again for that window from where the widened one stood, and a page wider there than the
+  // window ends at its right end. record.pt's own layout is 924 across the 867 that Safari's column of tabs leaves of
+  // the unfolded screen (an image placed past its edge; so it is with the script off): widened and let go there, it
+  // stood 57 to the left, its left end under the column (his log, 12-08: scrollX 0 as it was let go at 35.6s, 57 after
+  // "45.7s apply right w466 h438" and "52.1s restore"; a reader's report, 12-08, "part of the website is hidden behind
+  // Safari's left sidebar"). Nothing put it back: letting go gave the page its viewport tag back and left it where
+  // Safari had it. And Safari brings a page it loads again back to where it stood, sideways too (iOS 27.1 in the
+  // simulator: a page 57 wider than its window, scrolled to 57 and reloaded, is put at 57 again 1.7 seconds in), so a
+  // refresh kept it there ("Refreshing does not resolve the issue"), and the script, which leaves a page on that
+  // window alone, was nowhere in it by then. No finger can have slid a page that was held, so where it stands
+  // sideways once its own viewport is back is the widening's doing: it is put back at its left edge, looked at in
+  // each frame Safari draws for a second and a half after (none while it is hidden: from when it shows again), until
+  // a finger comes down or the page is widened again, and no more than three times (a page that slides itself there
+  // is left to it). Not a page that has yielded (it slides itself, or is wider than its window, see aside and pin),
+  // nor one wider than the screen with a finger on it since it was (the reader has panned it), nor one zoomed into.
+  // (By how far, not to where: see pin.)
+  const EDGE_FOR = 1500;
+  let edgeNo = 0;  // which letting go is being seen to
+  function leftEdge() {
+    const mine = ++edgeNo, since = performance.now();
+    let shown = 0, last = 0, puts = 0;
+    requestAnimationFrame(function look(t) {
+      if (mine !== edgeNo || strip || touching || touchedAt > since || zoomed()) return;
+      if (last) shown += Math.min(t - last, 50);
+      last = t;
+      if (Math.abs(scrollX) > 0.5) {
+        if (++puts > 3) return;
+        scrollBy({ left: -scrollX, top: 0, behavior: "instant" });
+      }
+      if (shown < EDGE_FOR) requestAnimationFrame(look);
+    });
+  }
+
+  // ---------- the unfolded screen with Safari's column of tabs ----------
+
+  // Across the unfolded screen Safari may keep a column of tabs down its left side, as wide as its strip (84 of the
+  // window's 951 points), and lays the page out in the 867 right of it. That window is not widened and its page is the
+  // page's own. But the column is glass over the page as the strip is: a page slid sideways there has its left end
+  // under it, and a page slides wherever its own layout is wider than the window. record.pt's is, with the script or
+  // without it: its banner's picture is placed past the banner's right end (absolute, right -623px), 924 across the
+  // 867, so the page could stand 57 to the left, its logo and its first words under the column ("part of the website
+  // is hidden behind Safari's left sidebar", a reader's report, 12-08; his own look with Userscripts off, the same
+  // day: "userscripts를 꺼도 저 그 문제 배너의 아이콘이 튀어나오는건 똑같음 사이드바가 있는경우", "걍 저 아이콘이
+  // 들어가게 만들어야할지도"). So in that window alone, a page that fits it but for boxes placed out of the flow that
+  // stick out past its right edge has those brought in by as much as they stick out (by translate: the page's own
+  // placing stands), and has nowhere left to slide. Only where that is all of it: a page with anything else past
+  // that edge (a table, a line of code, a picture in its flow) is one to be panned and has nothing written on it, and
+  // one still wider than the window after gets everything back as it was. Left as they are: a box held in one that clips or scrolls it sideways (a carousel's slides, a map's tiles), one
+  // wholly past the edge (a drawer kept there to slide in), one wider than the window, one the page moves itself (its
+  // own translate, an animation), a page read right to left, and a page that clips its own width. The window is told
+  // by what no other gives: the screen read turned sideways, the window wider than that screen's longer side (the
+  // unfolded screen reads as the folded one, see lasting), and the part shown a strip's width short of the window.
+  // Without the column the page slides under nothing of Safari's, and is left to it; so is any other phone. Nothing
+  // is done to a page zoomed into or under a finger (it is looked at again after), and the viewport tag is never
+  // touched here: a pinch and a double tap zoom as ever.
+  const tucked = new Map();  // box -> [its own inline translate, its priority, ours as it reads back, whether it had a style attribute]
+  let tuckSeen = "", tuckTimer = 0, tuckSizes = null;  // the widths it was last looked over at; a look that is due; the watch on the page's size
+  function column() {
+    if (strip || (dbg && dbg.strip)) return false;
+    const type = (screen.orientation && screen.orientation.type) || "";
+    if (!type.startsWith("landscape") || innerWidth <= windowHeight()) return false;
+    if (!(outerWidth > Math.max(screen.width, screen.height) + 1)) return false;
+    const gap = outerWidth - scales().shown;
+    return gap >= STRIP[0] && gap <= STRIP[1];
+  }
+  // (A page that eases every change of a box's style would ease this one in over a while: it is there at once.)
+  const atOnce = (el) => { try { for (const a of el.getAnimations()) if (a.transitionProperty === "translate") a.finish(); } catch (e) {} };
+  function untuck() {
+    for (const [el, [value, priority, mine, had]] of tucked) {
+      if (styleOf(el, "translate") !== mine) continue;  // (the page has written its own since)
+      if (value) el.style.setProperty("translate", value, priority);
+      else el.style.removeProperty("translate");
+      if (!had && el.getAttribute("style") === "") el.removeAttribute("style");
+      atOnce(el);
+    }
+    tucked.clear();
+    tuckSeen = "";
+  }
+  function tuckSoon() {
+    if (tuckTimer) return;
+    tuckTimer = setTimeout(() => { tuckTimer = 0; requestAnimationFrame(tuck); }, 100);
+  }
+  function tuck() {
+    const root = document.documentElement, body = document.body;
+    if (!root || !body) return;  // (a page still coming is looked over as it comes: it can be slid, and Safari slides one it loads again, before it is all there)
+    if (strip || yielded || !window.visualViewport) { untuck(); return; }
+    if (zoomed()) return;
+    if (touching) { tuckSoon(); return; }
+    if (!column()) { untuck(); return; }
+    // (From here on, in this window, a page that grows or shrinks is looked over again: what a script puts in it comes with no word.)
+    if (!tuckSizes && window.ResizeObserver) (tuckSizes = new ResizeObserver(tuckSoon)).observe(body);
+    const cw = root.clientWidth, x = scrollX;
+    const widths = () => `${root.clientWidth} ${root.scrollWidth} ${tucked.size}`;
+    // (Looked over at these widths already, and what was brought in still ends at the window's edge.)
+    if (widths() === tuckSeen && [...tucked.keys()].every((el) => el.isConnected && Math.abs(el.getBoundingClientRect().right + x - cw) <= 1)) return;
+    untuck();
+    const fits = () => root.scrollWidth <= cw + 0.5;
+    if (!fits() && !clips(root) && !clips(body) && getComputedStyle(root).direction !== "rtl" && getComputedStyle(body).direction !== "rtl") {
+      const out = [];
+      let more = false;  // something else runs past the edge: the page is wider than the window by more than these
+      const look = (el) => {
+        for (const c of el.children) {
+          const cs = getComputedStyle(c);
+          if (cs.display === "none" || cs.position === "fixed") continue;  // (a fixed box adds nothing to the page's width)
+          const r = c.getBoundingClientRect(), over = r.right + x - cw;
+          if (cs.position === "absolute" && over > 0.5) {
+            if (r.width > 0 && r.height > 0 && r.width <= cw && r.left + x < cw - 1 && cs.visibility === "visible" && cs.translate === "none" && !(c.getAnimations && c.getAnimations().length)) out.push([c, over]);
+            else if (r.width > 0 && r.height > 0) more = true;
+            continue;
+          }
+          if (over > 0.5 && r.width > 0 && r.height > 0) { more = true; return; }
+          if (cs.overflowX !== "visible") continue;  // (it holds what is in it)
+          look(c);
+          if (more) return;
+        }
+      };
+      look(body);
+      if (!more) for (const [el, over] of out) {
+        const value = el.style.getPropertyValue("translate"), priority = el.style.getPropertyPriority("translate"), had = el.hasAttribute("style");
+        el.style.setProperty("translate", `${-over}px`, "important");
+        tucked.set(el, [value, priority, styleOf(el, "translate"), had]);
+        atOnce(el);
+      }
+      if (!fits()) untuck();
+      else if (Math.abs(scrollX) > 0.5) scrollBy({ left: -scrollX, top: 0, behavior: "instant" });  // (nowhere to stand slid any more)
+    }
+    tuckSeen = widths();
+  }
+  // What changes how wide the page is without the window changing: a picture or a font that comes, the page shown
+  // again; and a page found slid sideways is looked over at once.
+  function tuckWatch() {
+    document.addEventListener("DOMContentLoaded", tuckSoon);
+    document.addEventListener("load", tuckSoon, true);
+    addEventListener("pageshow", tuckSoon);
+    addEventListener("scroll", () => { if (!strip && Math.abs(scrollX) > 0.5) tuckSoon(); }, { passive: true });
+    if (document.fonts) document.fonts.addEventListener("loadingdone", tuckSoon);
   }
 
   // Once the reader has zoomed a page (a pinch, or a double tap, which Safari answers on a page whose viewport tag
@@ -980,6 +1177,7 @@
   const clips = (e) => !!e && /hidden|clip/.test(getComputedStyle(e).overflowX);
   const widePage = () => document.documentElement.scrollWidth > strip.full + 8 && !clips(document.documentElement) && !clips(document.body);
   let wide = false, wideAt = 0, seenX = 0, focusedAt = -Infinity;  // (seenX: where the page last was sideways, see watch; focusedAt: see revealing)
+  let wideSince = 0;  // since when the page has been that wide, free for a finger to pan (see leftEdge)
   const STILL = 120;  // (milliseconds since its last scroll that a page counts as moving: see pin)
   let backed = { frames: Infinity, by: 0 }, shoved = 0, shovedUntil = 0;  // the page's last put-back: how far, and how many frames ago; how many a finger undid running, and until when it is left to that finger (see watch)
   // A field that takes the keyboard (or a picker) is scrolled into view by Safari as that comes up, and centered across
@@ -997,8 +1195,9 @@
   const keyboardUp = () => !!window.visualViewport && visualViewport.height < windowHeight() * 0.75;
   function pin(glide = false, now = false) {
     if (!strip) return;
-    const root = document.documentElement;
+    const root = document.documentElement, wasWide = wide;
     wide = widePage();
+    if (wide && !wasWide) wideSince = performance.now();
     if (strip.side === "both") {
       // Beside another window, a page wider than it is widened to keeps one end past the window's edge, out of reach
       // (chatgpt.com lays its menu beside the page): once it has stayed that wide for a second, it is left at Safari's
@@ -1581,6 +1780,9 @@
     holdFrames(false);
     flat = new WeakSet();
     insets.clear();
+    roomed.clear();
+    early.clear();
+    anew.clear();
     shades.clear();
     shadeSizes.disconnect();
     ends.clear();
@@ -3125,6 +3327,10 @@
   let unseen = new Set();   // controls the last look found under the strip, hidden (see changes)
   const insets = new Map(); // block -> its text nodes, given room for good: lines on the left, words around a link, rows for a control
   const roomed = new Map(); // row -> what it was given: room for good for a control (see forGood)
+  const early = new Set();  // of those, the rows given it while the page or its fonts were still coming (see scanMovers)
+  const anew = new Set();   // of those, the rows to decide anew at the next look, the page or its fonts having come since
+  const coming = () => document.readyState !== "complete" || (!!document.fonts && document.fonts.status === "loading");
+  const roomFor = (row, props) => { insets.set(row, []); roomed.set(row, props); if (coming()) early.add(row); };
   // A block given room for good by ending before the strip carries its color and border lines under the strip (see
   // underOf) for the height it had then: one that grows (a page's categories opened out) carries them again for its
   // new height, or its border's lines would paint a block of their color under the strip.
@@ -4017,6 +4223,23 @@
     const standing = movers.filter((m) => m.row && m.el.isConnected && m.el.getBoundingClientRect().height > 160);
     for (const m of movers) if (!standing.includes(m)) unsetProps(m.el, Object.keys(m.props));
     movers = standing;
+    // Room for good is one look's choice, kept: the control it brought in is no longer under the strip, so no later look
+    // asks whether a row around it could now make room instead. A page widened as it comes is first looked at before
+    // its fonts have come (see firstFrame), its labels in wider letters than it will show them in: a header's two
+    // buttons, 5px too wide in those to come in on their line with the bar padded, were run onto two lines for good,
+    // one under the other, and stayed so once their own letters left room to spare; fitted afresh on the loaded page
+    // (unfolded and folded again) the same header kept them side by side (his report, 12-08: "열었다 접으면 위에 박스가
+    // 좌우 완벽함 근데 애초에 작은거에서 열면 위아래로 됨"). So what was given for good while the page or its fonts were
+    // still coming is handed back at the look after they have come and decided anew there, as on a page fitted afresh,
+    // the page held where it was. What is given on a page that has come stays for good, as before.
+    const again = [...anew].filter((row) => roomed.has(row));
+    const stood = again.length ? anchorNow() : null;
+    for (const row of again) {
+      if (row.isConnected) unsetProps(row, Object.keys(roomed.get(row)));
+      insets.delete(row);
+      roomed.delete(row);
+    }
+    anew.clear();
     scanY = aheadY = scrollY;
     scanTops = new WeakMap();
     aheadTops = new WeakMap();
@@ -4423,8 +4646,7 @@
             now ? (worse(overlaps(seen, null, true), overlaps(now, null, true)) ? "new overlap" : "no new overlap") : "too much to read");
           const fits = !stuck && !left && kept.every(unchanged) && now && !split && !shrunk(seen, now) && !gone(seen, now) && !worse(overlaps(seen, null, true), overlaps(now, null, true));
           if (fits && !cut && !narrow) {
-            insets.set(row, []);
-            roomed.set(row, room.props);
+            roomFor(row, room.props);
             return true;
           }
           if (fits && !cut && !tight) tight = { row, props: room.props };
@@ -4436,13 +4658,12 @@
       if (!tight) return false;
       for (const [p, v] of Object.entries(tight.props)) setProp(tight.row, p, v, "");
       trace(el, "room for good", tight.row, "words squeezed, taken: nothing better");
-      insets.set(tight.row, []);
-      roomed.set(tight.row, tight.props);
+      roomFor(tight.row, tight.props);
       return true;
     };
     let held = anchorNow(), grew = false;
     for (const el of items) if (stillStuck(el) && !alike.has(el) && forGood(el)) grew = true;
-    if (grew) keepAnchor(held);
+    if (grew || stood) keepAnchor(stood || held);
 
     // What still sits under the strip slides over with its group, so icons that sit together keep their places.
     const groups = new Set(items.filter(stillStuck).map((el) => groupOf(el, lo, hi, full)));
@@ -4672,7 +4893,7 @@
       }
       for (const s of [...inner, ...made]) { const list = s.by ? pads : shifts; list.splice(list.indexOf(s), 1); }
       trace(el, good ? "room for good" : "pad", row, "colors cut short, taken: it can't slide over");
-      if (good) { insets.set(row, []); roomed.set(row, props); grew = true; }
+      if (good) { roomFor(row, props); grew = true; }
       else { pads.push({ el: row, props }); padded.add(row); }
     }
     if (grew) keepAnchor(held);
@@ -5325,17 +5546,25 @@
     // Taps open menus and drawers by switching a class, which adds no nodes.
     addEventListener("click", () => { if (strip) { refixSoon(350); refixAllSoon(900); } }, true);
     document.addEventListener("DOMContentLoaded", () => { consider(); if (strip) settle(); });
-    addEventListener("load", () => { consider(); if (strip) settle(); });
+    // (Room given for good as the page came is decided anew now that it has, and as its fonts come: see scanMovers.)
+    const come = () => { for (const row of early) anew.add(row); early.clear(); };
+    addEventListener("load", () => { consider(); if (strip) { come(); settle(); } });
     // A page Safari loaded ahead while its address was typed, or kept from before, shows without loading again and may
     // have been laid out at another size: it is looked at again when it shows. Web fonts that arrive after the page was
     // looked over change how wide its words are. A page that slept while hidden is widened again (see sleep).
     const shows = () => { if (document.visibilityState !== "visible") return; asleep = false; if (strip && !byReader && zoomed()) unzoom(); consider(); if (strip) settle(); };
     // (A finger still down as Safari went to the background is never seen to lift: the page would stay where it slid.)
-    document.addEventListener("visibilitychange", () => { touching = false; barUntil = 0; if (document.visibilityState === "hidden") sleep(); });
+    document.addEventListener("visibilitychange", () => { touching = false; barUntil = 0; if (document.visibilityState === "hidden" && !takenBack()) sleep(); });
     document.addEventListener("visibilitychange", shows);
     addEventListener("pageshow", shows);
     document.addEventListener("prerenderingchange", shows);
-    if (document.fonts) document.fonts.addEventListener("loadingdone", () => { if (strip) refixAllSoon(300); });
+    if (document.fonts) document.fonts.addEventListener("loadingdone", () => {
+      if (!strip) return;
+      come();
+      // (A row to decide anew is, in the frame that shows the new letters, unless a finger is on the page.)
+      if (anew.size && !moving()) refix(true);
+      else refixAllSoon(300);
+    });
     // Zooming in lets the page pan sideways again, and zooming back out holds it. Back at its own scale, the page is
     // looked at again, as what changed while it was zoomed into was left alone (see passing). The reader zooms with a
     // finger on the page or just off it (a double tap); a page that shows zoomed from the start was brought back so
@@ -5414,7 +5643,7 @@
   function start() {
     stripKept = store.get("stripPhone", false).then((v) => v === true, () => false);
     stripKept.then((kept) => { if (kept && !stripPhone) { stripPhone = true; consider(); } });
-    const begin = () => { wholeScreen(); watch(); shapeSeen = shapeNow(); consider(); };  // (our sheet first: it gives 100vw to read)
+    const begin = () => { wholeScreen(); watch(); tuckWatch(); shapeSeen = shapeNow(); consider(); };  // (our sheet first: it gives 100vw to read)
     if (!document.documentElement) {
       new MutationObserver((_, obs) => { if (document.documentElement) { obs.disconnect(); begin(); } }).observe(document, { childList: true });
     } else begin();
