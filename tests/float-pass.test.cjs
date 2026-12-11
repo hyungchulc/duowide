@@ -66,3 +66,23 @@ test("roots taller than the quick-pass limit or detached roots are left alone", 
   r.flush();
   assert.deepEqual(r.moved, []);
 });
+
+test("a full added-node queue does not read attribute records", () => {
+  const r = rig(), added = Array.from({ length: 20 }, () => r.node([], { fixed: true }));
+  const unused = { [Symbol.iterator]() { assert.fail("attribute list was read despite a full queue"); } };
+  r.fit(added, unused);
+  r.fit([], unused);
+  r.flush();
+  assert.deepEqual(r.moved, added);
+});
+
+test("attribute-only changes and mixed records retain priority and deduplicate targets", () => {
+  const r = rig(), a = r.node([], { fixed: true }), b = r.node([], { fixed: true }), c = r.node([], { fixed: true });
+  r.fit([a], [{ type: "childList", target: c }, { type: "attributes", target: a }, { type: "attributes", target: b }]);
+  r.fit([], [{ type: "attributes", target: b }, { type: "attributes", target: c }]);
+  r.flush();
+  assert.deepEqual(r.moved, [a, b, c]);
+  r.fit([], [{ type: "attributes", target: c }]);
+  r.flush();
+  assert.deepEqual(r.moved, [a, b, c, c]);
+});
