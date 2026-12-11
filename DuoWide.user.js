@@ -4315,6 +4315,24 @@
     return false;
   }
 
+  // The blocks of `blocks` (block -> its text nodes) that lie in a row, the row itself too, in the order `blocks` has
+  // them. A row is asked for each control under the strip at each look, and the blocks come to be as many as the
+  // paragraphs the page was given room for as it was scrolled, nearly all of them far from the row: so where the row
+  // holds fewer boxes than there are blocks they are looked for among what the row holds, not each block asked whether
+  // it lies in the row, and none of them is gone through for a row that holds none.
+  function blocksIn(row, blocks) {
+    const out = [], inside = row.getElementsByTagName("*");
+    if (inside.length >= blocks.size) {
+      blocks.forEach((nodes, b) => { if (row.contains(b)) out.push([b, nodes]); });
+      return out;
+    }
+    const found = new Set();
+    if (blocks.has(row)) found.add(row);
+    for (const e of inside) if (blocks.has(e)) found.add(e);
+    if (found.size) blocks.forEach((nodes, b) => { if (found.has(b)) out.push([b, nodes]); });
+    return out;
+  }
+
   function scanMovers(band, boxes, pass = null) {
     // (With `pass`, a pass over part of the page that does not show, a few screens below it as the page goes down or
     // above what the look covered while it stands still, what is in place already left as it is: see pastShown.)
@@ -4328,9 +4346,12 @@
     // What was put in place further up or down than this look reaches stays so too, until a look reaches it again: taken
     // back, a cafe's comments at the top came into view under the strip as the page was scrolled back up to them from
     // the end of the list, and slid in only once the page had stopped and the next look came (his recording, 12-09).
+    // (They come to be as many as the page has been scrolled past: each is measured once and looked up in a set, not
+    // searched for among all that stand.)
     if (!ahead) {
-      const standing = movers.filter((m) => m.el.isConnected && ((m.row && m.el.getBoundingClientRect().height > 160) || !near(m.el.getBoundingClientRect())));
-      for (const m of movers) if (!standing.includes(m)) unsetProps(m.el, Object.keys(m.props));
+      const stands = (m) => { const r = m.el.getBoundingClientRect(); return (m.row && r.height > 160) || !near(r); };
+      const standing = movers.filter((m) => m.el.isConnected && stands(m)), stay = new Set(standing);
+      for (const m of movers) if (!stay.has(m)) unsetProps(m.el, Object.keys(m.props));
       movers = standing;
     }
     // Room for good is one look's choice, kept: the control it brought in is no longer under the strip, so no later look
@@ -4590,7 +4611,7 @@
     // its last line comes in with its lines rather than off them.
     const running = right ? new Map([...multi, ...insets]) : insets;
     // (Once it was given room of its own, it keeps its lines as they are.)
-    const wrapped = (row) => [...running].filter(([b]) => row.contains(b)).map(([b, n]) => [b, n, textBox(n, b), heldText(b) && !insets.has(b) ? b.getBoundingClientRect().height : 0]);
+    const wrapped = (row) => blocksIn(row, running).map(([b, n]) => [b, n, textBox(n, b), heldText(b) && !insets.has(b) ? b.getBoundingClientRect().height : 0]);
     const sameText = (t, u) => (!t && !u) || (t && u && t.lines === u.lines && Math.abs(t.left - u.left) < 1 && Math.abs(t.right - u.right) < 1);
     const unchanged = ([b, n, t, held]) => (held ? Math.abs(b.getBoundingClientRect().height - held) < 1 : sameText(textBox(n, b), t));
     // Padding a row takes on the strip's side narrows what it holds: a box painting a color of its own that ran on under
@@ -4625,8 +4646,9 @@
       for (const row of rowsOf(el, lo, hi)) {
         if (padded.has(row)) break;
         const b = row.getBoundingClientRect(), R = toRight(el.getBoundingClientRect());
-        const was = edge(el, R), kept = wrapped(row), seen = marks(row, b.top, b.bottom);
+        const was = edge(el, R), seen = marks(row, b.top, b.bottom);
         if (!seen) { trace(el, "pad", row, "too much to read"); continue; }
+        const kept = wrapped(row);  // (measured only for a row that is read)
         const px = need(b);
         // Padding first. Where that moves nothing, squeezes its parts onto each other (a logo onto a link placed beside
         // it) or leaves behind what is drawn on the control (see drawnOn), the row ends before the strip as a whole
@@ -4730,8 +4752,9 @@
       for (const row of rowsOf(el, lo, hi, windowHeight())) {
         if (padded.has(row)) break;
         const b = row.getBoundingClientRect();
-        const kept = wrapped(row).filter((k) => !level(k)), seen = marks(row, b.top, b.bottom);
+        const seen = marks(row, b.top, b.bottom);
         if (!seen) continue;
+        const kept = wrapped(row).filter((k) => !level(k));
         const colors = colorsOf(el, row);
         // Room alone first. A row laid out on one line by flex may run onto more lines instead: a row of buttons (page
         // numbers up to "next") onto a second one where room alone leaves the last under the strip, and buttons beside
@@ -5038,8 +5061,9 @@
     };
     for (const m of [...pads]) {
       if (m.by || !around(m.el)) continue;
-      const b = m.el.getBoundingClientRect(), seen = marks(m.el, b.top, b.bottom), kept = wrapped(m.el);
+      const b = m.el.getBoundingClientRect(), seen = marks(m.el, b.top, b.bottom);
       if (!seen) continue;
+      const kept = wrapped(m.el);
       const inside = items.filter((el) => (m.el.contains(el) || el.contains(m.el)) && !stillStuck(el));
       unsetProps(m.el, Object.keys(m.props));
       const a = m.el.getBoundingClientRect(), now = marks(m.el, a.top, a.bottom);
@@ -5055,8 +5079,9 @@
     for (const [row, props] of [...roomed]) {
       if (!row.isConnected) { roomed.delete(row); continue; }
       if (!pads.some((o) => !o.by && o.el !== row && o.el.contains(row))) continue;
-      const b = row.getBoundingClientRect(), seen = marks(row, b.top, b.bottom), kept = wrapped(row);
+      const b = row.getBoundingClientRect(), seen = marks(row, b.top, b.bottom);
       if (!seen) continue;
+      const kept = wrapped(row);
       const inside = [...row.querySelectorAll(CONTROL)].filter((el) => !stuckControl(el));
       unsetProps(row, Object.keys(props));
       const a = row.getBoundingClientRect(), now = marks(row, a.top, a.bottom);
