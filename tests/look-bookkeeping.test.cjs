@@ -21,7 +21,7 @@ function between(start, end) {
 }
 
 // A box that knows its parent and its children, and counts what is asked of it.
-const asked = { contains: 0, rects: 0 };
+const asked = { contains: 0, rects: 0, walks: 0 };
 class Box {
   constructor(parent = null) {
     this.parent = parent;
@@ -36,6 +36,7 @@ class Box {
     return false;
   }
   getElementsByTagName() {
+    asked.walks++;
     const out = [], walk = (e) => { for (const c of e.children) { out.push(c); walk(c); } };
     walk(this);
     return out;
@@ -96,6 +97,14 @@ test("a row holding more boxes than there are blocks asks each block once", () =
   asked.contains = 0;
   same(blocksIn(row, blocks).map(([b]) => b), [row.children[3], row]);
   assert.equal(asked.contains, 3);
+});
+
+test("with no blocks given room yet, a row is not gone through at all", () => {
+  const page = new Box(), row = new Box(page);
+  for (let i = 0; i < 50; i++) new Box(row);
+  asked.contains = asked.walks = 0;
+  assert.equal(blocksIn(row, new Map()).length, 0);
+  assert.equal(asked.contains + asked.walks, 0);
 });
 
 // The start of a look: what was put in place stays where the look does not reach, and the rest is taken back.
