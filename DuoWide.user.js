@@ -1796,8 +1796,8 @@
   // now stands (see taken; so untuck goes about it too): given what the box had before ours, a style the page had
   // written since went back to the one from when the box was fitted, a row's at the next look, a header's shadow as
   // the page was let go before one.
-  // (Not so the two we set whole that a page may write one part of, a cut line's overflow and white-space, see CUT:
-  // read as written over, the other part of ours would stay behind. They are taken back whole, as before.)
+  // The shorthands that must be set whole (see cutProps) still go back whole: if a page changes one part,
+  // giving up ownership of the shorthand would leave our other part in place.
   const SET_WHOLE = /^(overflow|white-space)$/;
   function unsetProps(el, props) {
     const saved = fixed.get(el);
@@ -3659,7 +3659,15 @@
   // value, or undoes it and returns null when the block's box moved or grew instead (or changed height, if it may not).
   // With `cut`, a line of words that would wrap onto another line is cut short with an ellipsis instead. Beside another
   // window, the room is on each side the block reaches into a strip, as far as it does, or `px` on the side `on` says.
-  const CUT = { "white-space": "nowrap", overflow: "hidden", "text-overflow": "ellipsis" };
+  const CUT = { "white-space": "nowrap", "overflow-x": "hidden", "overflow-y": "hidden", "text-overflow": "ellipsis" };
+  const CUT_WHOLE_OVERFLOW = { "white-space": "nowrap", overflow: "hidden", "text-overflow": "ellipsis" };
+  function cutProps(style) {
+    // A shorthand with an unresolved substitution (e.g. var(--overflow)) can read back whole while its axes
+    // read empty. Keep it whole so both its text and priority are restorable. Otherwise own each axis separately.
+    if (style.getPropertyValue("overflow") &&
+        (!style.getPropertyValue("overflow-x") || !style.getPropertyValue("overflow-y"))) return CUT_WHOLE_OVERFLOW;
+    return CUT;
+  }
   function makeRoom(block, px, keepHeight, cut, narrow, tall, on) {
     if (framed(block)) return null;  // (its sides are the frame's, see frame)
     if (narrow) return narrowRoom(block, px, keepHeight, tall, on);
@@ -3683,7 +3691,7 @@
     }
     const same = () => Math.abs(a.left - b.left) < 1 && Math.abs(a.right - b.right) < 1 && (!keepHeight || Math.abs(a.height - b.height) < 1);
     if (!same() && cut && Math.abs(a.left - b.left) < 1 && Math.abs(a.right - b.right) < 1) {
-      for (const [p, v] of Object.entries(CUT)) { props[p] = v; setProp(block, p, v, ""); }
+      for (const [p, v] of Object.entries(cutProps(block.style))) { props[p] = v; setProp(block, p, v, ""); }
       a = block.getBoundingClientRect();
     }
     if (same()) return { props };
