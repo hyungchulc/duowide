@@ -25,12 +25,17 @@
   if (window.top === window.self || window.__duoWideFrame) return;
   window.__duoWideFrame = true;
 
-  const HOLD = "pan-y pinch-zoom";
+  const TOUCH = "touch-action", HOLD = "pan-y pinch-zoom";
   let on = false;
-  let held = [];  // what was given the hold here
+  let held = [];  // each inline declaration we replaced, and the hold as it reads back
 
   function hold() {
-    for (const el of held) el.style.removeProperty("touch-action");
+    for (const { style, before, priority, applied, appliedPriority } of held) {
+      // The frame can change its own touch-action while widened. Restore only our declaration.
+      if (style.getPropertyValue(TOUCH) !== applied || style.getPropertyPriority(TOUCH) !== appliedPriority) continue;
+      if (before) style.setProperty(TOUCH, before, priority);
+      else style.removeProperty(TOUCH);
+    }
     held = [];
     const html = document.documentElement;
     // (A frame whose own page scrolls sideways keeps it: its reader swipes it.)
@@ -41,8 +46,10 @@
       if (!/^(auto|manipulation)$/.test(cs.touchAction)) continue;  // (one it sets itself stays)
       // (Its body only when it scrolls by itself as WebKit counts, cut off sideways: there the touch starts afresh.)
       if (el !== html && !/auto|scroll/.test(cs.overflowX + cs.overflowY)) continue;
-      el.style.setProperty("touch-action", HOLD, "important");
-      held.push(el);
+      const { style } = el;
+      const before = style.getPropertyValue(TOUCH), priority = style.getPropertyPriority(TOUCH);
+      style.setProperty(TOUCH, HOLD, "important");
+      held.push({ style, before, priority, applied: style.getPropertyValue(TOUCH), appliedPriority: style.getPropertyPriority(TOUCH) });
     }
   }
 
