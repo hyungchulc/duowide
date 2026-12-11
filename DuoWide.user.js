@@ -1792,6 +1792,13 @@
     return saved ? Object.keys(saved).filter((p) => saved[p][2] !== undefined && styleOf(el, p) !== saved[p][2]) : [];
   }
 
+  // Ours is taken back where it still reads as we left it. One the page has written over since is the page's as it
+  // now stands (see taken; so untuck goes about it too): given what the box had before ours, a style the page had
+  // written since went back to the one from when the box was fitted, a row's at the next look, a header's shadow as
+  // the page was let go before one.
+  // (Not so the two we set whole that a page may write one part of, a cut line's overflow and white-space, see CUT:
+  // read as written over, the other part of ours would stay behind. They are taken back whole, as before.)
+  const SET_WHOLE = /^(overflow|white-space)$/;
   function unsetProps(el, props) {
     const saved = fixed.get(el);
     if (!saved) return;
@@ -1799,9 +1806,11 @@
     for (const prop of props) {
       if (!(prop in saved)) continue;
       if (journal) note(el, prop);
-      const [value, priority] = saved[prop];
-      if (value) el.style.setProperty(prop, value, priority);
-      else el.style.removeProperty(prop);
+      const [value, priority, mine] = saved[prop];
+      if (mine === undefined || SET_WHOLE.test(prop) || styleOf(el, prop) === mine) {
+        if (value) el.style.setProperty(prop, value, priority);
+        else el.style.removeProperty(prop);
+      }
       delete saved[prop];
     }
     if (!Object.keys(saved).length) fixed.delete(el);

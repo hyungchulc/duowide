@@ -68,6 +68,7 @@ function barKeeper() {
     ${fn("setProp")}
     ${statement("const styleOf =")}
     ${fn("taken")}
+    ${statement("const SET_WHOLE =")}
     ${fn("unsetProps")}
     ${statement("const BAR_PROPS =")}
     ${statement("const wipes =")}
@@ -94,6 +95,21 @@ test("a bar the page wrote one style on gets all of ours taken back", () => {
   assert.equal(keeper.look(bar, "84px 0 0 0 white, 0 2px 4px gray"), "fitted");
   keeper.letGo();
   assert.equal(bar.style.text, "top: 0px; box-shadow: 0 2px 4px gray");
+});
+
+test("a style the page wrote over ours is left as the page wrote it, with no look between", () => {
+  const keeper = barKeeper(), bar = { style: new Style({ "box-shadow": "0 1px 0 silver" }) };
+  keeper.look(bar, "84px 0 0 0 white, 0 1px 0 silver");
+  bar.style.setProperty("box-shadow", "0 2px 4px gray");
+  keeper.letGo();  // (the phone unfolded before the next look)
+  assert.equal(bar.style.text, "box-shadow: 0 2px 4px gray");
+});
+
+test("a style of ours the page left alone goes back to what the page had there", () => {
+  const keeper = barKeeper(), bar = { style: new Style({ "box-shadow": "0 1px 0 silver", width: "100%" }) };
+  keeper.look(bar, "84px 0 0 0 white, 0 1px 0 silver");
+  keeper.letGo();
+  assert.equal(bar.style.text, "box-shadow: 0 1px 0 silver; width: 100%");
 });
 
 test("a bar that carries a style of ours without the mark stays fitted, and gets it all taken back", () => {
