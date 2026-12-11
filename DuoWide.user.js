@@ -463,9 +463,21 @@
       unfix();
     }
     if (wrote.has(content)) { theirsBack(); content = meta.getAttribute("content") || ""; }  // (ours, see theirs)
-    if (!fitsPhone(content)) return;
+    // A page that was widened and will not be widened again for what it wrote is let go: left with the strip still
+    // counted as there, a page that had written itself a width of its own (a switch to its desktop layout), or one
+    // that wrote its tag anew with no strip there any more, kept the mark on <html> and its vw units counted across
+    // the folded screen, and had its bars ended at a strip in a layout that was never widened, until its tag changed
+    // again. (Its other tags get their own content back; what it wrote on this one is read again after them, the
+    // last word. Beside another window that has not yet held still it is asked again within the second, see heldStill.)
+    const letGo = () => {
+      if (!strip) return;
+      const more = others.size;
+      restore();
+      if (more && meta.isConnected) meta.setAttribute("content", content);
+    };
+    if (!fitsPhone(content)) { letGo(); return; }
     const s = detect(), seen = document.visibilityState !== "hidden";
-    if (!s) { if (seen) plain = true; noStay(); tuckSoon(); return; }
+    if (!s) { letGo(); if (seen) plain = true; noStay(); tuckSoon(); return; }
     if (plain && (!seen || (s.side !== "both" && (!fillsScreen() || !lasts(s))))) return;  // (see lasts, takenBack)
     if (s.side !== "both" || heldStill()) apply(content, s);
   }
@@ -793,7 +805,7 @@
     let depth = 0, quote = "", from = 0;
     for (let i = 0; i <= css.length; i++) {
       const ch = css[i];
-      if (quote) { if (ch === quote && css[i - 1] !== "\\") quote = ""; continue; }
+      if (quote) { if (ch === "\\") i++; else if (ch === quote) quote = ""; continue; }  // (a backslash takes what follows it: "\\" ends at its second quote)
       if (ch === '"' || ch === "'") quote = ch;
       else if (ch === "(") depth++;
       else if (ch === ")") depth--;
@@ -1364,10 +1376,12 @@
   // to 308 points too high on the phone: with the keyboard up, the part shown moves on down inside that part and pushes
   // it along only at its foot, so it lags the part shown by as much as the keyboard covers once the page has gone down to
   // the field. The scroll made again 0.6 seconds after the tap went that far up, the field under the keyboard, and the
-  // page came back half a second later (his recording, 11-02 01:28).
+  // page came back half a second later (his recording, 11-02 01:28). (The field in focus may be one in a page's own
+  // shadow tree, where the page itself reads only the component it is in as in focus: taken for another, such a field
+  // was focused asking for no scroll and then never scrolled to, left under the keyboard.)
   function reveal() {
     const st = steered, v = window.visualViewport;
-    if (!st || st.bar || !v || !strip || document.activeElement !== st.field || !st.field.isConnected || performance.now() - st.at > 1500) return;
+    if (!st || st.bar || !v || !strip || deepActive() !== st.field || !st.field.isConnected || performance.now() - st.at > 1500) return;
     const r = st.field.getBoundingClientRect(), vh = v.height;
     const y = r.top + scrollY, foot = pageFoot();
     let to = r.height < vh ? y - (vh - r.height) / 2 : Math.min(Math.max(v.pageTop, y - vh / 2), y);
@@ -1442,7 +1456,7 @@
   let lined = null, lining = 0, slid = -Infinity, swept = -Infinity, seenY = 0, trip = false;  // where the page was last put in line, and how many times; until when its scrolls are ours; when it last scrolled, when it last went fast sideways, and to what height; a trip under way
   function line(still = false) {
     const v = window.visualViewport;
-    if (!v || strip.side !== "right" || touching || trip || (!still && performance.now() - slid < 120)) return;
+    if (!v || !strip || strip.side !== "right" || touching || trip || (!still && performance.now() - slid < 120)) return;  // (no strip: let go in the frame since it was asked for, see watch)
     const root = document.documentElement, x = scrollX, y = scrollY;
     const want = Math.min(x, root.scrollWidth - root.clientWidth);  // in line with the screen, or as far on as it goes
     if (x - v.offsetLeft >= want - 0.5) return;
@@ -1722,10 +1736,15 @@
   // While the script looks a page over, what it restyles changes at once: a page's own transition (a sheet easing to
   // its width) would leave it reading the old size, as if the box were already clear of the strip. Each one gets its
   // transitions back once its new size has been laid out.
+  // (What its style holds of them: all of them as one, or, where the page wrote only some, a delay for a row of menu
+  // links coming in one after the other, a duration a carousel's script sets, each of those. A style that holds only
+  // some reads as holding no transition at all, and those were dropped from the box for good as ours went.)
+  const TRANSITION = ["transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior"];
   let frozen = null;
   function freeze(el) {
     if (!frozen || frozen.has(el)) return;
-    frozen.set(el, [el.style.getPropertyValue("transition"), el.style.getPropertyPriority("transition")]);
+    const whole = el.style.getPropertyValue("transition");
+    frozen.set(el, (whole ? ["transition"] : TRANSITION).map((p) => [p, el.style.getPropertyValue(p), el.style.getPropertyPriority(p)]));
     el.style.setProperty("transition", "none", "important");
   }
   function thaw() {
@@ -1733,9 +1752,9 @@
     const els = frozen;
     frozen = null;
     if (els.size) document.documentElement.getBoundingClientRect();  // lay out the new sizes before transitions return
-    for (const [el, [value, priority]] of els) {
-      if (value) el.style.setProperty("transition", value, priority);
-      else el.style.removeProperty("transition");
+    for (const [el, was] of els) {
+      el.style.removeProperty("transition");
+      for (const [p, value, priority] of was) if (value) el.style.setProperty(p, value, priority);
     }
   }
 
@@ -1904,7 +1923,7 @@
   const sizes = new ResizeObserver(() => { if (strip) refixSoon(60); });
   // Pictures that load, and other changes in the page's height, move rows up and down the page.
   const pageSize = new ResizeObserver(() => { if (strip) refixAllSoon(400); });
-  let pageWatched = false;
+  let pageWatched = null;  // the <body> it watches
 
   // Safari paints its whole strip in one solid color, hiding the page under it (a white strip over a post, a black one
   // beside a video), whenever it finds a fixed or sticky box at the middle of the strip's edge: a bar across the page
@@ -2035,7 +2054,12 @@
   function refix(all = false) {
     if (!strip || !document.body || passing()) return;
     const band = clearBand();
-    if (!pageWatched) { pageWatched = true; pageSize.observe(document.body); }
+    // (The <body> there now: a page that brings each of its pages in as a new one, as a framework's page visits do,
+    // left the watch on the one it took out, and what its pictures moved as they came waited for a scroll or a tap.)
+    if (pageWatched !== document.body) {
+      if (pageWatched) pageSize.unobserve(pageWatched);
+      pageSize.observe((pageWatched = document.body));
+    }
     frozen = new Map();
     try {
       guardEdge();
@@ -2059,6 +2083,7 @@
         moveShadows();
         frame();  // (before the rest: what the page shows is measured where it then lies)
         pin();
+        if (!strip) return;  // (let go there: a page wider than the screen for a second, or one that slid itself, see pin and aside)
         scanMovers(band, boxes);
         holdBoxes();
         lookMs = performance.now() - lastFull;
@@ -2211,13 +2236,20 @@
   }
 
   // A page that writes its own style back over a bar (a notice it keeps exactly as it was) gets it: after it has done
-  // so twice the bar is left alone, rather than restyled back and forth against the page.
+  // so twice the bar is left alone, rather than restyled back and forth against the page. Written over is what of
+  // ours no longer reads as we left it (see taken), and only that is the page's from then on. Told by any style of
+  // ours on the bar that was not marked !important, a bar the page wrote one style on (its shadow, as it scrolls), or
+  // one given room as a row is, without the mark, had all that was kept for it dropped: its width and its place, still
+  // ours and still in its style, were never taken back, and it stayed ended at a strip no longer there once the phone
+  // was unfolded or turned.
   const wipes = new WeakMap();
   function wiped(box) {
-    const saved = fixed.get(box);
-    if (saved && Object.keys(saved).some((p) => box.style.getPropertyPriority(p) !== "important")) {
+    const over = taken(box);
+    if (over.some((p) => BAR_PROPS.includes(p))) {
       wipes.set(box, (wipes.get(box) || 0) + 1);
-      fixed.delete(box);  // what the page wrote stands
+      const saved = fixed.get(box);
+      for (const p of over) delete saved[p];  // what the page wrote stands
+      if (!Object.keys(saved).length) fixed.delete(box);
     }
     return (wipes.get(box) || 0) >= 2;
   }
@@ -2309,13 +2341,24 @@
   // after, the page is looked over then, at once, unless it is moving (a header the page fixes and lets go of as it
   // scrolls waits for the look after, as before: let go of first, its buttons would show under the strip till then).
   let unbarring = 0;
+  const standsIn = (c) => {
+    const box = c.parentElement;
+    if (!box || !bars.has(box) || getComputedStyle(c).position !== "absolute" || getComputedStyle(box).position !== "fixed") return false;
+    const r = box.getBoundingClientRect();
+    return r.width < 1 || r.height < 1;
+  };
   function unbarSoon() {
     if (unbarring || !bars.size) return;
     unbarring = requestAnimationFrame(() => {
       unbarring = 0;
       if (!strip || passing() || touching || performance.now() - lastScroll < 250 || performance.now() - lastFull < 500) return;
       for (const box of bars) {
-        if (box.isConnected && box.getClientRects().length && getComputedStyle(box).position !== "fixed") { refix(true); return; }
+        if (!box.isConnected || !box.getClientRects().length || getComputedStyle(box).position === "fixed") continue;
+        // (Not one fitted in place of the sizeless fixed box it is in, which was never fixed itself, see clearBar:
+        // taken for a bar let go of, it had the whole page looked over at each change of an attribute anywhere on it.)
+        if (standsIn(box)) continue;
+        refix(true);
+        return;
       }
     });
   }
@@ -5046,7 +5089,9 @@
     // (Beside another window, at either end that lies under a strip.)
     const endsOf = (b) => (both ? [true, false] : [right]).map((R) => [R, Math.min(strip.gap, R ? b.right - hi : lo - b.left)]).filter(([, px]) => px >= 1);
     for (const [c, { want, props }] of ahead ? [] : [...ends]) {
-      if (!c.isConnected) { ends.delete(c); continue; }
+      // (One taken out of the page gives its room back too: put in again with it, as a page that keeps its panels
+      // does, it was given the room once more on top of that, a strip's width wider each time.)
+      if (!c.isConnected) { unsetProps(c, props); ends.delete(c); continue; }
       const b = c.getBoundingClientRect(), now = endsOf(b);
       if (framed(c) || away(b) || (now.length === want.length && now.every(([R, px], i) => want[i][0] === R && Math.abs(want[i][1] - px) < 1))) continue;
       unsetProps(c, props);
@@ -5426,6 +5471,7 @@
       }
       if (records.some((rec) => [...rec.addedNodes].some((n) => n.nodeName === "STYLE") || [...rec.removedNodes].some((n) => /^(STYLE|LINK)$/.test(n.nodeName)))) wholeScreen();
       seenAgain();
+      if (!strip) return;  // (let go by that look, see pin)
       // Words alone bring no new boxes, bars or players to look over (a clock's digits written anew every second had the
       // whole page looked over every second): their lines are fitted as they come (see fitLinesSoon).
       const added = records.flatMap((rec) => [...rec.addedNodes]);
@@ -5820,7 +5866,7 @@
         // width stays), and 100vw that follows the part shown reads no pinch either. In the lab, played so, a page zoomed
         // to 85% stayed widened for 0.85 once Safari showed it at 0.65, narrower than the window. It is fitted to the
         // scale it is shown at now.
-        if (!zoomed() && Math.abs(scales().zoom / strip.zoom - 1) > 0.01) consider();
+        if (strip && !zoomed() && Math.abs(scales().zoom / strip.zoom - 1) > 0.01) consider();  // (still widened: pin may let the page go)
       }
       // (Not widened yet, it is asked again: Safari may settle the part it shows after the window's last resize, and the
       // page stayed as it was until something else asked, a scroll.)
@@ -5835,7 +5881,8 @@
     });
     // Safari slides the page to a field that takes the keyboard (see revealing); it glides back once that is over.
     addEventListener("focusin", (e) => {
-      if (!strip || !takesKeys(e.target) || !(touching || performance.now() - touchedAt < 1000 || keyboardUp())) return;
+      // (In a page's own shadow tree, the field itself: the window hears only of the component it is in.)
+      if (!strip || !takesKeys(e.composedPath()[0]) || !(touching || performance.now() - touchedAt < 1000 || keyboardUp())) return;
       focusedAt = performance.now();
       setTimeout(() => pin(true), 700);  // (should no scroll of the page's tell of it)
     });
@@ -5864,9 +5911,9 @@
     // Left for something that takes no keyboard, with no resize to tell the keyboard went (one on its own): the room
     // below the page goes all the same.
     addEventListener("focusout", (e) => {
-      if (!steered || e.target !== steered.field) return;
+      if (!steered || e.composedPath()[0] !== steered.field) return;  // (the field itself, as above)
       steered = null;
-      if (!takesKeys(e.relatedTarget)) setTimeout(() => { if (!keyboardUp() && !takesKeys(document.activeElement)) leaveRoom(); }, 700);
+      if (!takesKeys(e.relatedTarget)) setTimeout(() => { if (!keyboardUp() && !takesKeys(deepActive())) leaveRoom(); }, 700);
     });
   }
 
