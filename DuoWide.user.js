@@ -4319,9 +4319,12 @@
   // them. A row is asked for each control under the strip at each look, and the blocks come to be as many as the
   // paragraphs the page was given room for as it was scrolled, nearly all of them far from the row: so where the row
   // holds fewer boxes than there are blocks they are looked for among what the row holds, not each block asked whether
-  // it lies in the row, and none of them is gone through for a row that holds none.
+  // it lies in the row, and none of them is gone through for a row that holds none. (With no blocks yet, as on a page
+  // just widened, the row is not gone through either.)
   function blocksIn(row, blocks) {
-    const out = [], inside = row.getElementsByTagName("*");
+    const out = [];
+    if (!blocks.size) return out;
+    const inside = row.getElementsByTagName("*");
     if (inside.length >= blocks.size) {
       blocks.forEach((nodes, b) => { if (row.contains(b)) out.push([b, nodes]); });
       return out;
