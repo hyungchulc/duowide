@@ -5244,7 +5244,8 @@
     movesFrame = requestAnimationFrame(() => {
       movesFrame = requestAnimationFrame(() => {
         movesFrame = 0;
-        if (!strip || strip.side === "both" || !document.body || passing()) return;
+        // A full look can finish while the two frames are pending. Use its current cost before measuring boxes.
+        if (lookMs > 80 || !strip || strip.side === "both" || !document.body || passing()) return;
         const t0 = performance.now(), y = scrollY, pass = belowPass(), shown = shownBoxes();
         const { kept, why, boxes } = tryPass(pass, (touched) => {
           const above = touched.find((el) => !pass.clear(el.getBoundingClientRect(), 0.5));
