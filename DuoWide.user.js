@@ -4350,6 +4350,9 @@
     const ahead = pass !== null;
     const { lo, hi, min, max } = band, { right, both, toRight, onScreen, hidden, need, covered, near } = reach(band, ahead ? pass.span : undefined), full = max - min;
     const trace = dbg && dbg.trace ? (el, ...why) => dbg.trace.push([el, ...why]) : () => {};  // tests: why something stayed
+    // tests: how long each part of it took, to tell where a slow look spends its time
+    const parts = dbg && dbg.parts ? { at: performance.now(), ms: {} } : null;
+    const part = (name) => { if (parts) { const t = performance.now(); parts.ms[name] = Math.round((t - parts.at) * 10) / 10; parts.at = t; } };
     // A row that made room at the last look and has since grown taller than a row (see rowsOf) keeps that room while it
     // stands so: Apple's nav bar stands as tall as the screen under the menu or search it opens over itself, its search
     // and bag buttons hidden, and a look then gave the room back; closing it, they faded in under the strip and jumped
@@ -4419,6 +4422,7 @@
     const visible = (el) => !(el.checkVisibility && !el.checkVisibility({ visibilityProperty: true }));
     const usable = (el) => !inFixed(el, boxes) && !carouselOf(el) && visible(el) && !cutOff(el);
 
+    part("taken back");
     // Players first, as they may get shorter. One under the strip ends before it for good once it is pressed or plays
     // (see waits), its picture a little narrower, as on a phone without the strip: its full screen and sound buttons
     // sit on its own edges where the script can't move them (see playerOf). Pictures that move run under the strip; one
@@ -4486,8 +4490,10 @@
       }
     }
 
+    part("players");
     // Text first (see fitLines).
     const { single, multi, giveRoom } = fitLines(band, usable, pass);
+    part("words");
 
     // Read everything first and write afterwards, so the page lays out a few times per look, not once per item.
     // linked: words around a link under the strip; tabled: what is under the strip in a table
@@ -4607,6 +4613,7 @@
       if (!ahead) keepAnchor(at);
     }
     const items = [...stuck].sort(before);
+    part("found");
     // Not stuck any more once a row made room for it, or once it rides in a carousel (a row of tabs that ended before the
     // strip now slides them): it is swiped out from under the strip.
     const stillStuck = (el) => {
@@ -4708,6 +4715,7 @@
       }
       return null;
     };
+    part("rows");
     const lists = new Map();  // a list -> its items here with their controls, whether room brought some in, whether some are out
     for (const el of items) {
       const item = itemOf(el);
@@ -4808,9 +4816,11 @@
       roomFor(tight.row, tight.props);
       return true;
     };
+    part("lists");
     let held = anchorNow(), grew = false;
     for (const el of items) if (stillStuck(el) && !alike.has(el) && forGood(el)) grew = true;
     if (!ahead && (grew || stood)) keepAnchor(stood || held);
+    part("for good");
 
     // What still sits under the strip slides over with its group, so icons that sit together keep their places.
     const groups = new Set(items.filter(stillStuck).map((el) => groupOf(el, lo, hi, full)));
@@ -5009,6 +5019,7 @@
         unsetProps(g, Object.keys(shift.props));
       }
     }
+    part("slides");
     // (One of a list that could not slide over after all takes its room again; one that had none gets room for good, as
     // one of no list does: the reply among Naver Cafe's comments whose words ran on to its buttons.)
     held = anchorNow();
@@ -5157,6 +5168,7 @@
       if (props.length) ends.set(c, { want, props });
     }
 
+    part("taken again");
     // Back to the page's own layout, then in place for good. A group that slides over carries the rows inside it along,
     // so those no longer make room as well (they would move twice).
     for (const m of pads) unsetProps(m.el, Object.keys(m.props));
@@ -5165,6 +5177,8 @@
       for (const [p, v] of Object.entries(m.props)) setProp(m.el, p, v, "");
       movers.push({ el: m.el, props: m.props, row: rows.includes(m) && !m.by });
     }
+    part("placed");
+    if (parts) dbg.parts.push([Math.round(scrollY), ahead ? "pass" : "look", items.length, parts.ms]);
   }
 
   // ---------- watching ----------
