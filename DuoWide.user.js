@@ -5445,23 +5445,37 @@
   // over: on Naver Sports for as long as he went on flicking, on Safari's own buttons (his recording, 11-03 21:50). Moved
   // over, it lays nothing else in the page out anew and the page isn't scrolled, so a finger or a glide goes on.
   const floats = new Set();
+  const FLOAT_ROOT_LIMIT = 20;
   let floatFrame = 0;
-  function fitFloats(nodes) {
-    for (const n of nodes) if (n.nodeType === Node.ELEMENT_NODE && !n.hasAttribute(MARK)) floats.add(n);
+  function fitFloats(added, records = []) {
+    // The immediate pass already considers only the first 20 distinct roots, added nodes first.
+    // Stop before building an attribute-target list if the added nodes filled the batch.
+    if (floats.size >= FLOAT_ROOT_LIMIT) return;
+    const queue = (n) => {
+      if (n.nodeType === Node.ELEMENT_NODE && !n.hasAttribute(MARK)) floats.add(n);
+      return floats.size === FLOAT_ROOT_LIMIT;
+    };
+    for (const n of added) if (queue(n)) break;
+    if (floats.size < FLOAT_ROOT_LIMIT) {
+      for (const rec of records) if (rec.type === "attributes" && queue(rec.target)) break;
+    }
     if (floatFrame || !floats.size) return;
     floatFrame = requestAnimationFrame(() => {
       floatFrame = 0;
-      const seen = [...floats].slice(0, 20);  // (a page restyling more in a frame than a button or two: the rest wait for the look)
+      const seen = [...floats];
       floats.clear();
       if (!strip || !document.body || passing()) return;
-      const band = clearBand(), half = (band.hi - band.lo) / 2, right = strip.side !== "left", left = strip.side !== "right";
-      const under = (q) => q.width >= 1 && q.height >= 1 && q.width < half && q.bottom > 0 && q.top < windowHeight() && ((right && q.right > band.hi + 1) || (left && q.left < band.lo - 1));
+      const band = clearBand(), height = windowHeight(), half = (band.hi - band.lo) / 2;
+      const right = strip.side !== "left", left = strip.side !== "right";
+      const under = (q) => q.width >= 1 && q.height >= 1 && q.width < half && q.bottom > 0 && q.top < height && ((right && q.right > band.hi + 1) || (left && q.left < band.lo - 1));
       const found = new Set();
       for (const e of seen) {
         // (A button in a box or two, not a feed's next posts or the page around it.)
-        if (!e.isConnected || e.getBoundingClientRect().height > windowHeight() / 2 || e.getElementsByTagName("*").length > 12) continue;
+        if (!e.isConnected) continue;
+        const rootRect = e.getBoundingClientRect();
+        if (rootRect.height > height / 2 || e.getElementsByTagName("*").length > 12) continue;
         for (const c of [e, ...e.querySelectorAll("*")]) {
-          if (under(c.getBoundingClientRect()) && getComputedStyle(c).position === "fixed") { found.add(c); break; }
+          if (under(c === e ? rootRect : c.getBoundingClientRect()) && getComputedStyle(c).position === "fixed") { found.add(c); break; }
         }
       }
       if (!found.size) return;
@@ -5512,7 +5526,7 @@
       // Words alone bring no new boxes, bars or players to look over (a clock's digits written anew every second had the
       // whole page looked over every second): their lines are fitted as they come (see fitLinesSoon).
       const added = records.flatMap((rec) => [...rec.addedNodes]);
-      fitFloats([...added, ...records.filter((rec) => rec.type === "attributes").map((rec) => rec.target)]);
+      fitFloats(added, records);
       if (added.some((n) => n.nodeType === Node.ELEMENT_NODE)) { lookAtNew(added); refixAllSoon(); }
       if (added.length) fitLinesSoon(added);
       // (A box shown or restyled, see frameIn; and one keeping the room for what is taken out of it, see freed.)
