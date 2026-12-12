@@ -3932,35 +3932,15 @@
     };
     // The lines a text shows: inside its own box (text kept for screen readers is pushed out of it), and cut where
     // the box cuts it off: at its padding, or where a title ends in an ellipsis, at its content's edge.
-    // (Each is found once here: a control's words are asked for twice, to tell whether it shows any and then as the
-    // words they are, and the words of one paragraph, link by link, run in one box.)
-    const runs = new Map(), edges = new Map(), read = new Map();
-    const runOf = (el) => {  // the box its lines run in
-      let p = runs.get(el);
-      if (!p) {
-        p = el;
-        while (p.parentElement && /^(inline|contents)$/.test(getComputedStyle(p).display)) p = p.parentElement;
-        runs.set(el, p);
-      }
-      return p;
-    };
-    const edgeOf = (p) => {  // where that box lets them show
-      let e = edges.get(p);
-      if (!e) {
-        const ps = getComputedStyle(p), cut = ps.overflowX !== "visible", dots = cut && ps.textOverflow === "ellipsis";
-        const b = p.getBoundingClientRect(), side = (k) => (parseFloat(ps[`border${k}Width`]) || 0) + (dots ? parseFloat(ps[`padding${k}`]) || 0 : 0);
-        edges.set(p, (e = { cut, pr: cut ? new DOMRect(b.left + side("Left"), b.top, b.width - side("Left") - side("Right"), b.height) : b }));
-      }
-      return e;
-    };
     const lines = (t) => {
-      let out = read.get(t);
-      if (out) return out;
-      read.set(t, (out = []));
-      const p = t.parentElement;
-      if (!p || !/\S/.test(t.data) || !shown(p)) return out;
-      const { cut, pr } = edgeOf(runOf(p));
+      let p = t.parentElement;
+      if (!p || !/\S/.test(t.data) || !shown(p)) return [];
+      while (p.parentElement && /^(inline|contents)$/.test(getComputedStyle(p).display)) p = p.parentElement;  // the box its lines run in
+      const ps = getComputedStyle(p), cut = ps.overflowX !== "visible", dots = cut && ps.textOverflow === "ellipsis";
+      const b = p.getBoundingClientRect(), side = (k) => (parseFloat(ps[`border${k}Width`]) || 0) + (dots ? parseFloat(ps[`padding${k}`]) || 0 : 0);
+      const pr = cut ? new DOMRect(b.left + side("Left"), b.top, b.width - side("Left") - side("Right"), b.height) : b;
       range.selectNodeContents(t);
+      const out = [];
       for (const q of range.getClientRects()) {
         if (q.width <= 2 || q.height <= 2 || q.right <= pr.left || q.left >= pr.right || q.bottom <= pr.top - 2 || q.top >= pr.bottom + 2) continue;
         out.push(cut ? new DOMRect(Math.max(q.left, pr.left), q.top, Math.min(q.right, pr.right) - Math.max(q.left, pr.left), q.height) : q);
@@ -4038,7 +4018,7 @@
   let lastId = 0;
   const idOf = (n) => { let i = ids.get(n); if (!i) ids.set(n, (i = ++lastId)); return i; };
   function overlaps(list, part, whole) {
-    const out = new Set(), cars = new Map(), ctl = new Map(), sides = new Map();
+    const out = new Set(), cars = new Map(), ctl = new Map();
     const pressed = (t) => {
       let c = ctl.get(t);
       if (c === undefined) ctl.set(t, (c = !!(t.parentElement && t.parentElement.closest(CONTROL))));
@@ -4050,22 +4030,17 @@
       if (c === undefined) cars.set(el, (c = el ? carouselOf(el) : null));
       return c;
     };
-    const inPart = (n) => {  // (asked once for each of them, not once for each pair it is in)
-      if (!sides.has(n)) sides.set(n, part.contains(n));
-      return sides.get(n);
-    };
-    // What their kinds and their boxes tell comes first: nearly every pair of a row lies apart, and the page is asked
-    // nothing about those (a hundred marks are five thousand pairs, gone through at every try of every row).
     for (let i = 0; i < list.length; i++) {
       for (let j = i + 1; j < list.length; j++) {
         const a = list[i], b = list[j];
-        // Where one is pressed counts against the words of another one, which it would take the taps of.
-        const w = (a.kind === "tap") !== (b.kind === "tap") ? (a.kind === "tap" ? b : a) : null;
-        if (w ? w.kind !== "text" : a.kind === "tap" && !crowds(a.q, b.q)) continue;
+        if (a.node.contains(b.node) || b.node.contains(a.node) || (part && part.contains(a.node) === part.contains(b.node))) continue;
+        if ((a.kind === "tap") !== (b.kind === "tap")) {
+          // Where one is pressed counts against the words of another one, which it would take the taps of.
+          const w = a.kind === "tap" ? b : a;
+          if (w.kind !== "text" || !pressed(w.node)) continue;
+        } else if (a.kind === "tap" && !crowds(a.q, b.q)) continue;
         if ((a.kind === "photo" && b.kind !== "text") || (b.kind === "photo" && a.kind !== "text")) continue;  // icons may sit on pictures, words not
-        if (!covers(a.q, b.q)) continue;
-        if (a.node.contains(b.node) || b.node.contains(a.node) || (part && inPart(a.node) === inPart(b.node))) continue;
-        if ((w && !pressed(w.node)) || (whole && carOf(a.node) !== carOf(b.node))) continue;
+        if (!covers(a.q, b.q) || (whole && carOf(a.node) !== carOf(b.node))) continue;
         out.add(Math.min(idOf(a.node), idOf(b.node)) + ":" + Math.max(idOf(a.node), idOf(b.node)));
       }
     }
@@ -4092,17 +4067,7 @@
   }
   const broken = (before, after) => {
     const was = lineCounts(before), runs = new Map();  // the box words run in -> the lines its words lay on, and how far they reached
-    const found = new Map();  // (found once for the words of one box: each line of them is a mark of its own)
-    const runIn = (t) => {
-      const from = t.parentElement;
-      let p = found.get(from);
-      if (p === undefined) {
-        p = from;
-        while (p && p.parentElement && /^(inline|contents)$/.test(getComputedStyle(p).display)) p = p.parentElement;
-        found.set(from, p);
-      }
-      return p;
-    };
+    const runIn = (t) => { let p = t.parentElement; while (p && p.parentElement && /^(inline|contents)$/.test(getComputedStyle(p).display)) p = p.parentElement; return p; };
     for (const m of before) {
       if (m.kind !== "text") continue;
       const b = runIn(m.node);
@@ -4384,7 +4349,7 @@
     // above what the look covered while it stands still, what is in place already left as it is: see pastShown.)
     const ahead = pass !== null;
     const { lo, hi, min, max } = band, { right, both, toRight, onScreen, hidden, need, covered, near } = reach(band, ahead ? pass.span : undefined), full = max - min;
-    const tracing = !!(dbg && dbg.trace), trace = tracing ? (el, ...why) => dbg.trace.push([el, ...why]) : () => {};  // tests: why something stayed
+    const trace = dbg && dbg.trace ? (el, ...why) => dbg.trace.push([el, ...why]) : () => {};  // tests: why something stayed
     // tests: how long each part of it took, to tell where a slow look spends its time
     const parts = dbg && dbg.parts ? { at: performance.now(), ms: {} } : null;
     const part = (name) => { if (parts) { const t = performance.now(); parts.ms[name] = Math.round((t - parts.at) * 10) / 10; parts.at = t; } };
@@ -4564,12 +4529,11 @@
       // on the folded screen, all but the one that said it was a button.
       const outer = el.parentElement && el.parentElement.closest(CONTROL);
       if (outer && (stuckControl(outer) || (!el.matches(ACTS) && el.parentElement.closest(PRESSED)))) { trace(el, "inside", outer); continue; }
-      const shows = visible(el), words = inText(el), boxedIn = !words && inFixed(el, boxes);  // (each asked of it once)
-      if (!shows) unseen.add(el);
-      if (words || boxedIn || !shows) {
-        trace(el, words ? "in text" : boxedIn ? "in a fixed box" : "hidden");
+      if (!visible(el)) unseen.add(el);
+      if (inText(el) || inFixed(el, boxes) || !visible(el)) {
+        trace(el, inText(el) ? "in text" : inFixed(el, boxes) ? "in a fixed box" : "hidden");
         // A link in a sentence comes in with its lines: on the right, the words around it are given room after all.
-        if (right && words && shows) {
+        if (right && inText(el) && visible(el)) {
           if (el.closest("table")) tabled.push(el);
           for (let e = el.parentElement; e && e !== document.body; e = e.parentElement) {
             const nodes = multi.get(e) || single.get(e);
@@ -4580,10 +4544,9 @@
       }
       if (sideDoor(el)) { trace(el, "side door"); continue; }
       const c = carouselOf(el) || scrollerBeside(el) || rowScroller(el, lo, hi);
-      const swiped = !!c && inSlides(el, c);
       if (c) carousels.add(c);
-      if (c) trace(el, "carousel", c, swiped ? "swiped" : "its button");
-      if (!swiped) {
+      if (c) trace(el, "carousel", c, inSlides(el, c) ? "swiped" : "its button");
+      if (!c || !inSlides(el, c)) {
         stuck.add(el.matches(FIELD) ? frameOf(el) : el);
         if (right && el.closest("table")) tabled.push(el);
       }
@@ -4833,13 +4796,10 @@
           if (run) room.props["flex-wrap"] = "wrap";
           const a = row.getBoundingClientRect(), now = marks(row, a.top, a.bottom), left = apart(el, parts), cut = cutShort(colors);
           const stuck = stillStuck(el), narrow = !!now && squeezed(seen, now, c), split = !!now && broken(seen, now);
-          // (Each asked of the row once: nothing is changed between telling why and deciding.)
-          const same = kept.every(unchanged), small = !!now && shrunk(seen, now), lost = !!now && gone(seen, now);
-          const fresh = !!now && worse(overlaps(seen, null, true), overlaps(now, null, true));
-          trace(el, "room for good", row, run ? "run onto more lines" : "", stuck ? "still stuck" : "in", same ? "" : "text rewrapped", narrow ? "words squeezed" : "",
-            split ? "words broken" : "", small ? "picture shrunk or moved" : "", lost ? "gone from sight" : "", left ? "drawn apart" : "", cut ? "colors cut short" : "",
-            now ? (fresh ? "new overlap" : "no new overlap") : "too much to read");
-          const fits = !stuck && !left && same && now && !split && !small && !lost && !fresh;
+          trace(el, "room for good", row, run ? "run onto more lines" : "", stuck ? "still stuck" : "in", kept.every(unchanged) ? "" : "text rewrapped", narrow ? "words squeezed" : "",
+            split ? "words broken" : "", now && shrunk(seen, now) ? "picture shrunk or moved" : "", now && gone(seen, now) ? "gone from sight" : "", left ? "drawn apart" : "", cut ? "colors cut short" : "",
+            now ? (worse(overlaps(seen, null, true), overlaps(now, null, true)) ? "new overlap" : "no new overlap") : "too much to read");
+          const fits = !stuck && !left && kept.every(unchanged) && now && !split && !shrunk(seen, now) && !gone(seen, now) && !worse(overlaps(seen, null, true), overlaps(now, null, true));
           if (fits && !cut && !narrow) {
             roomFor(row, room.props);
             return true;
@@ -4917,13 +4877,9 @@
     };
     // A box takes the taps where it lies, words on it or not: one slid over may not lie on a good part of a place to
     // press that it didn't lie on before (a table's cell slid onto the next one took the taps of that one's link).
-    const liesOn = (els, list) => {
-      const boxes = new Map();  // (where each of them lies, read once, not once for each place to press)
-      const boxesOf = (e) => { let qs = boxes.get(e); if (!qs) boxes.set(e, (qs = [...e.getClientRects()])); return qs; };
-      return list.filter((m) => m.kind === "tap" && !els.some((e) => e.contains(m.node) || m.node.contains(e)) &&
-        els.some((e) => boxesOf(e).some((q) => Math.max(0, Math.min(q.right, m.q.right) - Math.max(q.left, m.q.left)) *
-          Math.max(0, Math.min(q.bottom, m.q.bottom) - Math.max(q.top, m.q.top)) > 0.25 * m.q.width * m.q.height)));
-    };
+    const liesOn = (els, list) => list.filter((m) => m.kind === "tap" && !els.some((e) => e.contains(m.node) || m.node.contains(e)) &&
+      els.some((e) => [...e.getClientRects()].some((q) => Math.max(0, Math.min(q.right, m.q.right) - Math.max(q.left, m.q.left)) *
+        Math.max(0, Math.min(q.bottom, m.q.bottom) - Math.max(q.top, m.q.top)) > 0.25 * m.q.width * m.q.height)));
     for (const g0 of groups) {
       if ([...groups].some((o) => o !== g0 && o.contains(g0))) continue;
       // (A table's cell keeps its column: it doesn't slide, and what slides inside one stays in it.)
@@ -4960,9 +4916,7 @@
         if (!seen) { trace(g0, "shift", g, "too much to read", scope); break; }
         // One laid over the end of words (a "more" on the last line of text held to a few lines) hides them on purpose:
         // slid over alone, it would leave them showing and lie on others, so the words it then lies on make way too.
-        // (Whether it holds a thing is asked once for each thing here, and only of those that lie on one another.)
-        const owned = new Map(), holds = (n) => { let v = owned.get(n); if (v === undefined) owned.set(n, (v = g.contains(n))); return v; };
-        const laid = seen.some((m) => m.kind === "text" && !holds(m.node) && seen.some((i) => i.kind !== "tap" && covers(i.q, m.q) && holds(i.node)));
+        const laid = seen.some((m) => m.kind === "text" && !g.contains(m.node) && seen.some((i) => g.contains(i.node) && i.kind !== "tap" && covers(i.q, m.q)));
         const under = liesOn([g], seen);
         // (What is drawn on its controls comes along, not left behind nor placed anew in it, see drawnOn.)
         const drawn = items.filter((i) => g.contains(i)).map((i) => [i, drawnOn(i)]);
@@ -4973,17 +4927,8 @@
         // Buttons it lands on beside it on its line, its size or a little bigger (a carousel's page count beside its
         // pause button), come along by as much: they keep their places beside each other, and none ends on another.
         const along = [];
-        const unit = { contains: (n) => holds(n) || along.some((a) => a.el.contains(n)) };
-        // The pairs there were and the pairs there are now, gone through once for each time the row is read anew or
-        // another button comes along, not at every question below: which of them count rests on what holds what and
-        // on the boxes as they were read, and only styles change in between.
-        let was = null, is = null;
-        const fresh = () => {
-          if (!was || was.along !== along.length) was = { along: along.length, pairs: overlaps(seen, unit) };
-          if (!is || is.now !== now || is.along !== along.length) is = { now, along: along.length, pairs: overlaps(now, unit) };
-          return worse(was.pairs, is.pairs);
-        };
-        if (now && fresh()) {
+        const unit = { contains: (n) => g.contains(n) || along.some((a) => a.el.contains(n)) };
+        if (now && worse(overlaps(seen, unit), overlaps(now, unit))) {
           const q = g.getBoundingClientRect(), sb = (scope || document.body).getBoundingClientRect();
           for (const m of now) {
             if (m.kind !== "tap" || unit.contains(m.node) || m.node.contains(g)) continue;
@@ -5004,7 +4949,7 @@
         // can end before the icon does so, if that keeps its height (a title cut short rather than wrapped onto
         // another line).
         const made = [];
-        if (now && (laid || fresh())) {
+        if (now && (laid || worse(overlaps(seen, unit), overlaps(now, unit)))) {
           // (What of it covers them: its words and icons, and its box where that is drawn, as a button's square around
           // its ▲ is.)
           const boxed = painted(cs.backgroundColor) || cs.backgroundImage !== "none" ||
@@ -5061,11 +5006,10 @@
         }
         const takes = now ? liesOn([g, ...along.map((a) => a.el)], now).filter((m) => !under.some((u) => u.node === m.node)) : [];
         const left = drawn.some(([i, parts]) => apart(i, parts));
-        // (What it would lie on is listed for the tests only: that goes through every pair in the row once more.)
-        if (tracing) trace(g0, "shift", g, now ? (fresh() ? "new overlap" : "no new overlap") : "words would not make way", scope, along.length ? "along " + along.length : "",
+        trace(g0, "shift", g, now ? (worse(overlaps(seen, unit), overlaps(now, unit)) ? "new overlap" : "no new overlap") : "words would not make way", scope, along.length ? "along " + along.length : "",
           now && now.filter((m) => !unit.contains(m.node) && now.some((i) => unit.contains(i.node) && covers(i.q, m.q))).map((m) => m.kind + ":" + (m.node.nodeType === 3 ? m.node.data.trim().slice(0, 20) : m.node.localName + "." + String(m.node.className).slice(0, 20))),
           takes.length ? "takes the taps of " + takes.map((m) => m.node.localName + "." + String(m.node.className).slice(0, 20)).join(", ") : "", left ? "drawn apart" : "");
-        if (now && !takes.length && !left && !fresh() && !broken(seen, now)) {
+        if (now && !takes.length && !left && !worse(overlaps(seen, unit), overlaps(now, unit)) && !broken(seen, now)) {
           shifts.push({ el: g, ...shift }, ...along);
           for (const m of made) pads.push({ ...m, by: g });  // they make way for it
           break;
