@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DuoWide
 // @namespace    https://github.com/hyungchulc/duowide
-// @version      2.0.19
+// @version      2.0.20
 // @description  Lets web pages use the whole iPhone Duo outer screen in Safari, under the side strip, and keeps what you tap clear of the strip.
 // @author       hyungchulc
 // @homepageURL  https://github.com/hyungchulc/duowide
@@ -44,6 +44,7 @@
   const BAR = MARK + "-bar";  // on <html> while the page's scroll bars are ours
   const RATIO = MARK + "-ratio";  // on <html> while widened: the whole screen over the part shown (see scriptWidth)
   const FRAME = MARK + "-frame";  // on <html> while widened beside another window, once its boxes hold the room (see frame)
+  const HELD = MARK + "-held";  // on <html> while the page is held sideways: where (see PAGE_KEEP)
   const dbg = window.__duoWideDebug;  // tests: { strip: { side, gap, full } } stands in for the measured strip
   // DuoWide-WideText.user.js, while it is on in the Userscripts menu, asks for lines of words to run on under the strip
   // too (see fitLines). Userscripts runs it in this same content world, before or after this script.
@@ -1146,6 +1147,100 @@
     }, 120);
   }
 
+  // ---------- the page's own scrolls ----------
+
+  // A page's script that scrolls something into view (or the page to a place, or puts a button in focus) has Safari go
+  // by the part it counts as shown, the strip's width narrower than the widened page: centered across that part, a box
+  // as wide as the page sends the page half the strip's width sideways. Google's search does that with its button for
+  // more results as it is tapped (12-17, "그 more search result 하면 옆으로 움직임"). Put back only once the page was seen
+  // still a frame later (a finger the page never heard of would go on moving it, see watch), the page showed that far
+  // over for a frame or two. So its scrolls are told, in its own world as its innerWidth is (see PAGE_WIDTH), to leave
+  // it where it is held sideways: what they ask of it up and down, and of the boxes in it, is done as asked, at once or
+  // gliding. Gliding, nothing has moved yet as the call returns: where the page and those boxes would go is seen by
+  // sending them there at once, and they glide there from where they were, the page only up or down. Not while the
+  // page is wider than the screen, or zoomed into (see pin): the reader pans it then, and so may its scripts.
+  const PAGE_KEEP = `(() => {
+    const key = Symbol.for("duowide.keep");
+    if (window[key]) return;
+    window[key] = true;
+    const W = window, E = Element.prototype, to = W.scrollTo, by = W.scrollBy, boxTo = E.scrollTo, intoView = E.scrollIntoView;
+    const held = () => { const v = document.documentElement?.getAttribute("${HELD}"); return v == null ? null : +v; };
+    const across = (own, isBy) => function (a, b) {
+      const x = held();
+      if (x === null) return own.apply(this, arguments);
+      if (arguments.length > 1) return own.call(this, isBy ? 0 : x, b);
+      if (a !== null && typeof a === "object" && a.left !== undefined) return own.call(this, { top: a.top, behavior: a.behavior, left: isBy ? 0 : x });
+      return own.apply(this, arguments);
+    };
+    W.scrollTo = across(to, false);
+    W.scroll = across(W.scroll, false);
+    W.scrollBy = across(by, true);
+    for (const [name, isBy] of [["scrollTo", false], ["scroll", false], ["scrollBy", true]]) {
+      const own = E[name], ours = own && across(own, isBy);
+      if (ours) E[name] = function () { return (this === document.scrollingElement ? ours : own).apply(this, arguments); };
+    }
+    const left = Object.getOwnPropertyDescriptor(E, "scrollLeft");
+    if (left && left.set) Object.defineProperty(E, "scrollLeft", { configurable: true, enumerable: left.enumerable, get: left.get, set(v) {
+      const x = this === document.scrollingElement ? held() : null;
+      left.set.call(this, x === null ? v : x);
+    } });
+    const after = (own) => function () {
+      const x = held();
+      if (x === null) return own.apply(this, arguments);
+      const was = W.scrollX, r = own.apply(this, arguments);
+      if (Math.abs(W.scrollX - was) > 0.5 && Math.abs(W.scrollX - x) > 0.5) by.call(W, { left: x - W.scrollX, top: 0, behavior: "instant" });
+      return r;
+    };
+    if (E.scrollIntoViewIfNeeded) E.scrollIntoViewIfNeeded = after(E.scrollIntoViewIfNeeded);
+    for (const P of [window.HTMLElement, window.SVGElement, window.MathMLElement]) {
+      const own = P && Object.getOwnPropertyDescriptor(P.prototype, "focus"), ours = own && typeof own.value === "function" && after(own.value);
+      if (ours) P.prototype.focus = function (o) { return (o && o.preventScroll ? own.value : ours).apply(this, arguments); };
+    }
+    const atOnce = after(intoView);
+    E.scrollIntoView = function (a) {
+      const x = held(), o = a !== null && typeof a === "object" ? a : null;
+      const behavior = o && (o.behavior === "smooth" || o.behavior === "instant") ? o.behavior : "auto";
+      if (x === null || behavior === "instant" || (behavior === "auto" && getComputedStyle(document.documentElement).scrollBehavior !== "smooth")) return atOnce.apply(this, arguments);
+      const boxes = [], y = W.scrollY;
+      for (let n = this; (n = n.assignedSlot || n.parentElement || (n.parentNode instanceof ShadowRoot ? n.parentNode.host : null)); )
+        if (n !== document.documentElement && n !== document.scrollingElement && (n.scrollWidth > n.clientWidth || n.scrollHeight > n.clientHeight)) boxes.push([n, n.scrollLeft, n.scrollTop]);
+      intoView.call(this, o ? { block: o.block, inline: o.inline, behavior: "instant" } : { block: a === undefined || a === null || a ? "start" : "end", behavior: "instant" });
+      const there = W.scrollY, moved = [];
+      for (const [n, l, t] of boxes) if (n.scrollLeft !== l || n.scrollTop !== t) { moved.push([n, n.scrollLeft, n.scrollTop]); boxTo.call(n, { left: l, top: t, behavior: "instant" }); }
+      to.call(W, { left: x, top: y, behavior: "instant" });
+      for (const [n, l, t] of moved) boxTo.call(n, { left: l, top: t, behavior });
+      to.call(W, { left: x, top: there, behavior });
+    };
+  })();`;
+  // The page's own scripts are all there once it has been read through: a page that lets in only scripts carrying its
+  // nonce (Google's search) takes these with it then. (In the lab, where the stand-ins for Safari's own scrolls run in
+  // the page's world, only where a test asks for it.)
+  let keepAsked = false;
+  function keepInPage() {
+    if (keepAsked || (dbg && !dbg.keep)) return;
+    keepAsked = true;
+    const put = () => {
+      const theirs = document.querySelector("script[nonce]");
+      try {
+        const el = document.createElement("script");
+        el.setAttribute(MARK, "keep");
+        if (theirs) el.nonce = theirs.nonce || theirs.getAttribute("nonce");
+        el.textContent = PAGE_KEEP;
+        (document.head || document.documentElement).appendChild(el);
+        el.remove();
+      } catch (e) { /* (a page that takes only scripts made trusted, see Trusted Types) */ }
+    };
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", put, { once: true });
+    else put();
+  }
+  // Where the page is held sideways, on <html> for its own scrolls (see PAGE_KEEP); null: not held.
+  function heldAt(x) {
+    const root = document.documentElement, v = x === null ? null : String(x);
+    if (!root || root.getAttribute(HELD) === v) return;
+    if (v === null) root.removeAttribute(HELD);
+    else { root.setAttribute(HELD, v); keepInPage(); }
+  }
+
   const metaWatch = new MutationObserver(() => consider());
 
   // Safari applies a viewport change on its next layout; fit the page's bars and controls after that.
@@ -1219,6 +1314,7 @@
       else if (performance.now() - wideAt >= 1000) { yielded = true; restore(); return; }
     }
     if (wide || zoomed()) {  // zoomed in: the reader is panning on purpose
+      heldAt(null);
       unsetProps(root, ["touch-action", "overscroll-behavior-x"]);
       for (const el of holds) unsetProps(el, ["touch-action"]);
       holds.clear();
@@ -1231,6 +1327,7 @@
       return;
     }
     ownBar(true);
+    heldAt(pinX());
     // A page's own setting that still lets a touch slide it sideways (manipulation, which pages set to tap at once)
     // gives way to ours, keeping whether it lets a pinch zoom. Otherwise each slide would be put back while the finger
     // still pushes it, and the page shook from side to side.
@@ -1842,6 +1939,7 @@
     edged.clear();
     unframed = false;
     wideAt = 0;
+    heldAt(null);
     if (document.documentElement) document.documentElement.removeAttribute(FRAME);  // (<html> holds the room again)
   }
 
