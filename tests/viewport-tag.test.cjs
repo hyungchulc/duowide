@@ -10,7 +10,7 @@ const vm = require("node:vm");
 
 const code = readFileSync(join(__dirname, "../DuoWide.user.js"), "utf8");
 
-function page() {
+function page(height) {
   const observers = [], written = [];
   let now = 5000;
   const tell = (record) => {
@@ -111,7 +111,7 @@ function page() {
     CSSStyleSheet: class { replaceSync(text) { this.text = text; } }, Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 }, Element: El, HTMLElement: El, NodeFilter: {},
     Event: class { constructor(type) { this.type = type; } }, scrollBy() {}, scrollTo() {}, getSelection: () => null,
     localStorage: { getItem: () => null, setItem() {} },
-    __duoWideDebug: { strip: { side: "right", gap: 84, full: 466 } },  // the outer screen, upright
+    __duoWideDebug: { strip: { side: "right", gap: 84, full: 466, height } },  // the outer screen, upright
   };
   window.window = window.top = window.self = window.globalThis = window;
   // What the page's changes tell the script, as the end of a task would.
@@ -185,4 +185,33 @@ test("adding a viewport directive to DuoWide's tag keeps the widened layout", ()
   assert.equal(p.widened.mark, "right");
   assert.match(meta.getAttribute("content"), /width=466/);
   assert.match(meta.getAttribute("content"), /interactive-widget=resizes-content/);
+});
+
+for (const [name, edit, carried] of [
+  ["normalizes initial scale", (own) => own.replace("initial-scale=1", "initial-scale=1.0") + ", maximum-scale=1.0", /maximum-scale=1\.0/],
+  ["rewrites minimum scale", (own) => own + ", minimum-scale=1.0, maximum-scale=1.0, user-scalable=no", /user-scalable=no/],
+  ["changes initial scale", (own) => own.replace("initial-scale=1", "initial-scale=0.5"), /height=580/],
+]) {
+  test("a copy of the fitted geometry stays widened when the page " + name, () => {
+    const p = page(580), meta = p.tag("width=device-width, initial-scale=1");
+    const own = meta.getAttribute("content");
+    assert.match(own, /height=580/);
+    p.write(meta, edit(own));
+    assert.equal(p.widened.mark, "right");
+    const after = meta.getAttribute("content");
+    assert.match(after, /initial-scale=1(?:,|$)/);
+    assert.match(after, carried);
+  });
+}
+
+test("a fixed width without the fitted height is not mistaken for a copy after release", () => {
+  const p = page(580), meta = p.tag("width=device-width, initial-scale=1");
+  assert.match(meta.getAttribute("content"), /height=580/);
+  p.write(meta, "width=1024");
+  assert.deepEqual(p.widened, NOT_WIDENED);
+
+  const fixed = "width=466, initial-scale=1, minimum-scale=1";
+  p.write(meta, fixed);
+  assert.deepEqual(p.widened, NOT_WIDENED);
+  assert.equal(meta.getAttribute("content"), fixed);
 });
