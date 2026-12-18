@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DuoWide
 // @namespace    https://github.com/hyungchulc/duowide
-// @version      2.0.20
+// @version      2.0.21
 // @description  Lets web pages use the whole iPhone Duo outer screen in Safari, under the side strip, and keeps what you tap clear of the strip.
 // @author       hyungchulc
 // @homepageURL  https://github.com/hyungchulc/duowide
@@ -380,14 +380,40 @@
   // across the screen with nothing held, and went sideways under a finger (GitHub's insights tabs, his recording,
   // 11-03). What ours said stands for the page's own content it was written for: a tag saying it is the page's own tag,
   // and takes ours or gets its own back; a copy of our own tag (see ownTag) goes.
-  const theirs = (c) => (wrote.has(c) ? wrote.get(c) : c);
+  const theirs = (c) => (wrote.has(c) ? wrote.get(c) : fromOurs(c) ?? c);
   function theirsBack() {
     for (const t of document.querySelectorAll('meta[name="viewport" i]')) {
       if (t === own) continue;
       const c = t.getAttribute("content") || "";
       if (t.getAttribute(MARK) === "viewport") t.remove();
-      else if (wrote.has(c)) t.setAttribute("content", wrote.get(c));
+      else if (theirs(c) !== c) t.setAttribute("content", theirs(c));
     }
+  }
+
+  // A page may edit the tag it finds instead of writing one of its own: it reads what the tag says, ours while the page
+  // is widened, and writes that back with a word of its own added or changed (Google's search page adds
+  // interactive-widget two seconds in, as its search box loads). Taken for the page's own new content, our width in
+  // it, that let the page go while the tag still widened it: it stayed laid out across the screen with nothing fitted,
+  // the sign-in circle and each result's ⋮ back under the strip a moment after the page came (his recording, 12-18).
+  // A tag carrying the width of ours says the content ours was written for, edited as the page edited ours; the words
+  // ours sets are ours, whatever the page left in them. Null for a tag that doesn't carry it.
+  const OURS = ["width", "height", "initial-scale", "minimum-scale"];
+  function fromOurs(c) {
+    const m = parse(c);
+    for (const [w, base] of [...wrote].reverse()) {
+      const o = parse(w);
+      if (m.get("width") !== o.get("width")) continue;
+      const own = parse(base);
+      let edited = false;
+      for (const k of new Set([...o.keys(), ...m.keys()])) {
+        if (OURS.includes(k) || m.get(k) === o.get(k)) continue;
+        if (m.has(k)) own.set(k, m.get(k));
+        else own.delete(k);
+        edited = true;
+      }
+      return edited ? [...own].map(([k, v]) => (v ? `${k}=${v}` : k)).join(", ") : base;
+    }
+    return null;
   }
 
   function consider() {
@@ -458,12 +484,23 @@
       if (rewrote()) meta.setAttribute("content", ours);
       return;
     }
+    if (orig !== null && fromOurs(content) !== null && fitsPhone(theirs(content))) {
+      // The page edited ours (see fromOurs): its own content takes the edit, and ours, written for that, goes back on.
+      // The width and scales ours sets stay as they were, so what was fitted stays too.
+      if (!rewrote()) return;
+      const was = ours;
+      orig = theirs(content);
+      ours = widened(orig, strip);
+      meta.setAttribute("content", ours);
+      for (const [t] of others) if (t.getAttribute("content") === was) t.setAttribute("content", ours);
+      return;
+    }
     if (orig !== null) {
       // The page rewrote its tag (single-page apps do): that is its own content now.
       orig = null;
       unfix();
     }
-    if (wrote.has(content)) { theirsBack(); content = meta.getAttribute("content") || ""; }  // (ours, see theirs)
+    if (theirs(content) !== content) { theirsBack(); content = meta.getAttribute("content") || ""; }  // (ours, see theirs)
     // A page that was widened and will not be widened again for what it wrote is let go: left with the strip still
     // counted as there, a page that had written itself a width of its own (a switch to its desktop layout), or one
     // that wrote its tag anew with no strip there any more, kept the mark on <html> and its vw units counted across
