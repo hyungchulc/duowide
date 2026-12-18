@@ -395,14 +395,16 @@
   // interactive-widget two seconds in, as its search box loads). Taken for the page's own new content, our width in
   // it, that let the page go while the tag still widened it: it stayed laid out across the screen with nothing fitted,
   // the sign-in circle and each result's ⋮ back under the strip a moment after the page came (his recording, 12-18).
-  // A tag carrying the width of ours says the content ours was written for, edited as the page edited ours; the words
-  // ours sets are ours, whatever the page left in them. Null for a tag that doesn't carry it.
+  // A numeric width on its own can be the page's fixed layout. Match it together with the fitted height
+  // when available, so a page can still edit or reformat the scale on a copy of our tag. Without a height,
+  // require the scale directives to match too.
   const OURS = ["width", "height", "initial-scale", "minimum-scale"];
   function fromOurs(c) {
     const m = parse(c);
     for (const [w, base] of [...wrote].reverse()) {
       const o = parse(w);
-      if (m.get("width") !== o.get("width")) continue;
+      const same = (k) => m.get(k) === o.get(k);
+      if (!(o.has("height") ? same("width") && same("height") : OURS.every(same))) continue;
       const own = parse(base);
       let edited = false;
       for (const k of new Set([...o.keys(), ...m.keys()])) {
