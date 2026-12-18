@@ -169,3 +169,20 @@ test("its other tag gets its own content back, and what the page wrote is the la
   assert.equal(first.getAttribute("content"), "width=device-width");
   assert.deepEqual(p.written, ["last: width=1024", "first: width=device-width", "last: width=1024"]);
 });
+
+test("an independently written fixed width is let go even when it matches the widened width", () => {
+  const p = page(), meta = p.tag("width=device-width, initial-scale=1");
+  assert.match(meta.getAttribute("content"), /width=466/);
+
+  p.write(meta, "width=466, initial-scale=0.8");
+  assert.deepEqual(p.widened, NOT_WIDENED);
+  assert.equal(meta.getAttribute("content"), "width=466, initial-scale=0.8");
+});
+
+test("adding a viewport directive to DuoWide's tag keeps the widened layout", () => {
+  const p = page(), meta = p.tag("width=device-width, initial-scale=1");
+  p.write(meta, meta.getAttribute("content") + ", interactive-widget=resizes-content");
+  assert.equal(p.widened.mark, "right");
+  assert.match(meta.getAttribute("content"), /width=466/);
+  assert.match(meta.getAttribute("content"), /interactive-widget=resizes-content/);
+});
