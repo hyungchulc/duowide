@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DuoWide
 // @namespace    https://github.com/hyungchulc/duowide
-// @version      2.0.22
+// @version      2.0.23
 // @description  Lets web pages use the whole iPhone Duo outer screen in Safari, under the side strip, and keeps what you tap clear of the strip.
 // @author       hyungchulc
 // @homepageURL  https://github.com/hyungchulc/duowide
@@ -1920,6 +1920,13 @@
     if (!priority && SIDES.test(prop) && /^[\d.]+px$/.test(value) && Math.abs(parseFloat(getComputedStyle(el).getPropertyValue(prop)) - parseFloat(value)) > 0.01) el.style.setProperty(prop, value, "important");
     saved[prop][2] = styleOf(el, prop);  // (ours, as it reads back: see taken)
   }
+  // A pad is put back the way the look set it. Most are set with no mark, and a side that does not take is then held
+  // as the page holds its own (see SIDES). A field narrowed so a control at its end could slide in is held with the
+  // mark the trial used: narrowed() sets the margin with it, and a margin put back with no mark loses to a page rule
+  // of margin-left: 0 !important, while the narrower width stays. (A 200px field tried at 40–200 came back at 0–160.)
+  function putPad(m) {
+    for (const [p, v] of Object.entries(m.props)) setProp(m.el, p, v, m.held && p in m.held ? m.held[p] : "");
+  }
   const styleOf = (el, prop) => el.style.getPropertyValue(prop) + "!" + el.style.getPropertyPriority(prop);
   // What of ours on a box the page has written over since: a page's script that writes a box's whole style anew (its
   // cssText, its style attribute) drops ours with it.
@@ -2211,6 +2218,15 @@
       guardEdge();
       const boxes = new Set(fixedBoxes()), was = bars;
       bars = new Set(boxes);
+      wipeSeen = new Set();
+      backedOff = new Set();
+      // The page's own geometry, including a bar a sizeless fixed box shows in its place: a later look would otherwise
+      // measure a bar already ended at the strip. The overwrite is counted before that fit is taken back, or the
+      // saved style the count reads is already gone.
+      for (const box of boxes) {
+        if (getComputedStyle(box).visibility !== "hidden") restoreFitted(box);
+      }
+      markCarried(boxes);
       pages = new Set();
       for (const box of [...boxes]) {
         if (getComputedStyle(box).visibility !== "hidden" && clearBar(box, band)) { boxes.delete(box); pages.add(box); }  // (the page itself)
@@ -2446,6 +2462,70 @@
   // the border. (Not one with lines of its own down its sides, nor one whose paint has rows of other colors in it, which
   // a border can't draw: those keep the shadow.)
   const blurs = (cs) => !/^(none)?$/.test(cs.backdropFilter || cs.webkitBackdropFilter || "none");
+  // A bar meets the top or the bottom of the screen, or covers it, and its color carries on under the strip. A sheet
+  // floating between them ends at the strip and the strip stays glass beside it: carried on, its fill stood as a slab
+  // under the buttons, the height of the sheet and square where the sheet itself is not (his screenshot of Google's
+  // AI Mode sheet, 12-20). A second bar fixed against one that carries on keeps its color too: tabs under a header,
+  // a header under a notice, a mini player over a bottom bar. The stack is read from every fixed box before any of
+  // them is ended at the strip, so the order they are found in does not decide it. A sheet that meets none of them
+  // stays out of the stack. The stack is read on the page's own geometry: a later look would otherwise measure a
+  // bar already ended at the strip, and a header that then wraps would leave the tabs under it. A hidden bar does
+  // not seed the stack, or a sheet under it would take the fill of a bar nobody sees. A fixed box with no size of
+  // its own is not a bar: the absolutely placed boxes it shows in its place are, the same ones the look fits.
+  function edgeBar(r) {
+    const H = windowHeight();
+    return r.top <= 8 || r.bottom >= H - 8 || r.height >= H * 0.9;
+  }
+  function meetsBar(a, b) {
+    return Math.abs(a.top - b.bottom) <= 8 || Math.abs(a.bottom - b.top) <= 8;
+  }
+  function sameRun(a, b) {
+    return Math.min(a.right, b.right) - Math.max(a.left, b.left) >= Math.min(a.width, b.width) * 0.8;
+  }
+  function carriedAmong(rects) {
+    const on = rects.map(edgeBar);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (let i = 0; i < rects.length; i++) {
+        if (on[i]) continue;
+        if (rects.some((q, j) => on[j] && meetsBar(rects[i], q) && sameRun(rects[i], q))) { on[i] = true; grew = true; }
+      }
+    }
+    return on;
+  }
+  let carried = new Set();
+  let wipeSeen = new Set(), backedOff = new Set();
+  function noteWipe(box) {
+    if (wipeSeen.has(box)) return backedOff.has(box);
+    wipeSeen.add(box);
+    if (wiped(box)) backedOff.add(box);
+    return backedOff.has(box);
+  }
+  function restoreFitted(el) {
+    if (noteWipe(el)) return;
+    unsetProps(el, BAR_PROPS);
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) {
+      for (const c of el.children) if (getComputedStyle(c).position === "absolute") restoreFitted(c);
+    }
+  }
+  function markCarried(boxes) {
+    const items = [];
+    const walk = (el) => {
+      if (getComputedStyle(el).visibility === "hidden") return;
+      const r = el.getBoundingClientRect();
+      if (r.width < 1 || r.height < 1) {
+        for (const c of el.children) if (getComputedStyle(c).position === "absolute") walk(c);
+        return;
+      }
+      items.push({ el, r });
+    };
+    for (const el of boxes) walk(el);
+    const on = carriedAmong(items.map((x) => x.r));
+    carried = new Set(items.filter((_, i) => on[i]).map((x) => x.el));
+  }
+  const carriesOn = (box) => carried.has(box);
   function carryOn(box, gap, cs) {
     const sides = typeof gap === "object" ? gap : { left: strip.side === "left" ? gap : 0, right: strip.side === "right" ? gap : 0 };
     const edge = blurs(cs) && ["Left", "Right"].every((s) => cs[`border${s}Style`] === "none" || !(parseFloat(cs[`border${s}Width`]) > 0)) && !stripesOf(box).length;
@@ -2513,7 +2593,7 @@
     const { lo, hi, min, max } = band;
     painting.delete(box);
     bars.add(box);
-    if (wiped(box)) return;
+    if (noteWipe(box)) return;
     unsetProps(box, BAR_PROPS);
     const r = box.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) {
@@ -2543,7 +2623,7 @@
       if (strip.side === "both" && r.width <= h - l + 0.5) {
         nudge(box, r.left < l ? l - r.left : h - r.right);
         const a = box.getBoundingClientRect();
-        if (a.width >= h - l - 1) {
+        if (a.width >= h - l - 1 && carriesOn(box)) {
           carryOn(box, { left: a.left - min, right: max - a.right }, cs);
         }
         return;
@@ -2585,7 +2665,7 @@
         if (!painted(cs.backgroundColor)) setProp(box, "background-color", pc);
       }
       const reached = { left: r.left <= min + 1, right: r.right >= max - 1 };  // only bars that ran to the screen's edge (beside another window, either end)
-      if (strip.side === "both" ? reached.left || reached.right : reached[strip.side]) {
+      if ((strip.side === "both" ? reached.left || reached.right : reached[strip.side]) && carriesOn(box)) {
         const gap = { left: reached.left ? left - min : 0, right: reached.right ? max - right : 0 };
         carryOn(box, strip.side === "both" ? gap : gap[strip.side], cs);
       }
@@ -3924,12 +4004,19 @@
   // or a color of its own, inside its border. (Slid out of its card, the head of GitHub's chart card on the right,
   // title and buttons, went over onto the card on the left, carrying that one's gear along onto its title: 11-03.)
   function cardOf(el) {
+    const held = el.getBoundingClientRect();
+    const midX = (held.left + held.right) / 2, midY = (held.top + held.bottom) / 2;
     for (let e = el.parentElement; e && e !== document.body && e !== document.documentElement; e = e.parentElement) {
       const cs = getComputedStyle(e);
       const lined = ["Left", "Right"].some((s) => !/^(none|hidden)$/.test(cs[`border${s}Style`]) && parseFloat(cs[`border${s}Width`]) > 0 && painted(cs[`border${s}Color`]));
       if (!lined && !painted(cs.backgroundColor)) continue;
       const b = e.getBoundingClientRect();
-      return { left: b.left + (parseFloat(cs.borderLeftWidth) || 0), right: b.right - (parseFloat(cs.borderRightWidth) || 0) };
+      const left = b.left + (parseFloat(cs.borderLeftWidth) || 0), right = b.right - (parseFloat(cs.borderRightWidth) || 0);
+      // A painted wrapper with no box, or one the control does not sit in, is not the card drawn around it. (Notion's
+      // pause button sat in a theme wrapper whose box was 0 wide, and the slide that would clear the strip was refused.)
+      if (right - left < 1 || b.bottom - b.top < 1) continue;
+      if (midX < left - 0.5 || midX > right + 0.5 || midY < b.top - 0.5 || midY > b.bottom + 0.5) continue;
+      return { left, right };
     }
     return null;
   }
@@ -4444,8 +4531,8 @@
   // stretched to their boxes: one the page crops to its box or fits into it shows as it was, only less of it or smaller).
   // (Its left margin is held, or a box the page centers would center in what is left: namu.wiki's did, its right side
   // still under the strip.)
-  function narrowed(box, r, px) {
-    const cs = getComputedStyle(box), sides = Object.fromEntries(roomSides(r, px)), L = sides.left || 0, R = sides.right || 0;
+  function narrowed(box, r, px, on) {
+    const cs = getComputedStyle(box), sides = Object.fromEntries(roomSides(r, px, on)), L = sides.left || 0, R = sides.right || 0;
     if (L + R < 1) return false;
     const pics = picturesIn(box), stretched = pics.filter((p) => p.localName !== "svg" && getComputedStyle(p).objectFit === "fill");
     const shape = (p) => { const q = p.getBoundingClientRect(); return q.height ? q.width / q.height : 0; };
@@ -5141,17 +5228,51 @@
           }
           now = made.includes(null) ? null : marks(scope || document.body, r.top, r.bottom);
         }
-        const takes = now ? liesOn([g, ...along.map((a) => a.el)], now).filter((m) => !under.some((u) => u.node === m.node)) : [];
+        let takes = now ? liesOn([g, ...along.map((a) => a.el)], now).filter((m) => !under.some((u) => u.node === m.node)) : [];
         const left = drawn.some(([i, parts]) => apart(i, parts));
+        // A control at the end of a field (a search bar's button laid over the field's end) would take the field's taps
+        // if it slid in alone. The field gives up its end, and the control lands on that new end, clear of the strip.
+        // (Naver's AI search button stayed under the strip: sliding it took the search field's taps, 12-19.)
+        const gave = [];
+        if (now && takes.length && !left && takes.every((m) => m.node.matches?.(FIELD))) {
+          const q = g.getBoundingClientRect(), R = both ? dx < 0 : right;
+          let ok = true;
+          for (const m of takes) {
+            const field = m.node, fr = field.getBoundingClientRect();
+            if (Math.min(fr.bottom, q.bottom) - Math.max(fr.top, q.top) < 0.6 * Math.min(fr.height, q.height)) { ok = false; break; }
+            const px = Math.ceil(R ? fr.right - (q.left - 4) : (q.right + 4) - fr.left);
+            if (px < 1 || fr.width - px < Math.max(pt(TAP) * 2, 80)) { ok = false; break; }
+            const room = makeRoom(field, px, true, false, true, true, R ? "right" : "left");
+            if (room) { gave.push({ el: field, ...room }); continue; }
+            if (!narrowed(field, fr, px, R ? "right" : "left")) { ok = false; break; }
+            // (The mark each word was tried with, so the placement puts the field back where the trial checked it.)
+            const props = { "max-width": field.style.getPropertyValue("max-width"), "margin-left": field.style.getPropertyValue("margin-left") };
+            const held = {};
+            for (const p of Object.keys(props)) held[p] = field.style.getPropertyPriority(p);
+            gave.push({ el: field, props, held });
+          }
+          if (ok && gave.length) {
+            now = marks(scope || document.body, r.top, r.bottom);
+            takes = now ? liesOn([g, ...along.map((a) => a.el)], now).filter((m) => !under.some((u) => u.node === m.node)) : [];
+          } else ok = false;
+          if (!ok || !now || takes.length || worse(overlaps(seen, unit), overlaps(now, unit))) {
+            for (const m of gave) unsetProps(m.el, Object.keys(m.props));
+            gave.length = 0;
+            now = marks(scope || document.body, r.top, r.bottom);
+            takes = now ? liesOn([g, ...along.map((a) => a.el)], now).filter((m) => !under.some((u) => u.node === m.node)) : [];
+          }
+        }
         trace(g0, "shift", g, now ? (worse(overlaps(seen, unit), overlaps(now, unit)) ? "new overlap" : "no new overlap") : "words would not make way", scope, along.length ? "along " + along.length : "",
           now && now.filter((m) => !unit.contains(m.node) && now.some((i) => unit.contains(i.node) && covers(i.q, m.q))).map((m) => m.kind + ":" + (m.node.nodeType === 3 ? m.node.data.trim().slice(0, 20) : m.node.localName + "." + String(m.node.className).slice(0, 20))),
           takes.length ? "takes the taps of " + takes.map((m) => m.node.localName + "." + String(m.node.className).slice(0, 20)).join(", ") : "", left ? "drawn apart" : "");
         if (now && !takes.length && !left && !worse(overlaps(seen, unit), overlaps(now, unit)) && !broken(seen, now)) {
           shifts.push({ el: g, ...shift }, ...along);
           for (const m of made) pads.push({ ...m, by: g });  // they make way for it
+          for (const m of gave) pads.push({ ...m, by: g });
           break;
         }
         for (const m of made) if (m) unsetProps(m.el, Object.keys(m.props));
+        for (const m of gave) unsetProps(m.el, Object.keys(m.props));
         for (const a of along) unsetProps(a.el, Object.keys(a.props));
         unsetProps(g, Object.keys(shift.props));
       }
@@ -5165,7 +5286,7 @@
       if (!stillStuck(el)) continue;
       if (!pad) { if (forGood(el)) grew = true; continue; }
       if (padded.has(pad.el)) continue;
-      for (const [p, v] of Object.entries(pad.props)) setProp(pad.el, p, v, "");
+      putPad(pad);
       trace(el, "pad", pad.el, "taken again: it can't slide over");
       pads.push(pad);
       padded.add(pad.el);
@@ -5183,7 +5304,7 @@
       for (const [p, v] of Object.entries(props)) setProp(row, p, v, "");
       if (stillStuck(el) || inner.some((s) => [s.el, ...s.el.querySelectorAll(CONTROL)].some((c) => c.matches(CONTROL) && stuckControl(c)))) {
         unsetProps(row, Object.keys(props));
-        for (const s of [...inner, ...made]) for (const [p, v] of Object.entries(s.props)) setProp(s.el, p, v, "");
+        for (const s of [...inner, ...made]) putPad(s);
         continue;
       }
       for (const s of [...inner, ...made]) { const list = s.by ? pads : shifts; list.splice(list.indexOf(s), 1); }
@@ -5230,7 +5351,7 @@
         !broken(seen, now) && !shrunk(seen, now) && !gone(seen, now);
       trace(m.el, "pad", m.el, back ? "given back: a box around it made room" : "kept: a box around it made room, not enough");
       if (back) { pads.splice(pads.indexOf(m), 1); padded.delete(m.el); continue; }
-      for (const [p, v] of Object.entries(m.props)) setProp(m.el, p, v, "");
+      putPad(m);
     }
     // So does a row given room for good at an earlier look, while the box around it was no row to make room: Apple's
     // list of links stood tall under the search opened over the bar, its bag button still fading out, and once the bar
@@ -5267,7 +5388,7 @@
         for (const m of made) pads.splice(pads.indexOf(m), 1);
         continue;
       }
-      for (const o of [...mine, ...made]) for (const [p, v] of Object.entries(o.props)) setProp(o.el, p, v, "");
+      for (const o of [...mine, ...made]) putPad(o);
     }
     for (const m of shifts) unsetProps(m.el, Object.keys(m.props));
 
@@ -5311,7 +5432,7 @@
     for (const m of pads) unsetProps(m.el, Object.keys(m.props));
     const rows = pads.filter((m) => !shifts.some((s) => s.el.contains(m.el)));
     for (const m of [...rows, ...shifts]) {
-      for (const [p, v] of Object.entries(m.props)) setProp(m.el, p, v, "");
+      putPad(m);
       movers.push({ el: m.el, props: m.props, row: rows.includes(m) && !m.by });
     }
     part("placed");
@@ -5640,6 +5761,8 @@
       }
       if (!found.size) return;
       frozen = new Map();
+      wipeSeen = new Set();
+      backedOff = new Set();
       try { for (const c of found) clearBar(c, band); } finally { thaw(); }
       if (changes) changes.takeRecords();  // its own restyling
     });

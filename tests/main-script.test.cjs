@@ -75,6 +75,8 @@ function barKeeper() {
     ${fn("wiped")}
     ({
       setProp,
+      wiped,
+      unsetProps,
       look(box, shadow) {
         if (wiped(box)) return "left alone";
         unsetProps(box, BAR_PROPS);
@@ -120,6 +122,29 @@ test("a bar that carries a style of ours without the mark stays fitted, and gets
   assert.equal(bar.style.text, "");
 });
 
+test("a page that writes a fitted bar's width over twice is left at that width", () => {
+  const keeper = barKeeper(), bar = { style: new Style() };
+  const pass = () => {
+    if (keeper.wiped(bar)) return "left alone";
+    keeper.unsetProps(bar, ["width", "min-width", "box-shadow"]);
+    keeper.setProp(bar, "width", "382px");
+    keeper.setProp(bar, "min-width", "0px");
+    return "fitted";
+  };
+  assert.equal(pass(), "fitted");
+  bar.style.setProperty("width", "500px", "important");
+  assert.equal(pass(), "fitted");
+  bar.style.setProperty("width", "500px", "important");
+  assert.equal(pass(), "left alone");
+  assert.equal(bar.style.getPropertyValue("width"), "500px");
+  // Taking the fit back first drops the saved width the overwrite count reads, and the bar is fitted again.
+  const lost = { style: new Style() };
+  keeper.setProp(lost, "width", "382px");
+  lost.style.setProperty("width", "500px", "important");
+  keeper.unsetProps(lost, ["width"]);
+  assert.equal(keeper.wiped(lost), false);
+});
+
 test("a bar whose whole style the page writes anew twice is left alone, with the page's style", () => {
   const keeper = barKeeper(), bar = { style: new Style() }, looks = [keeper.look(bar, "84px 0 0 0 white")];
   for (let i = 0; i < 3; i++) {
@@ -149,4 +174,92 @@ test("a box keeps the transition its style held once a look is over", () => {
     assert.equal(looked(el), "none 0s ease 0s normal");
     assert.equal(el.style.text, before);
   }
+});
+
+test("a painted wrapper with no box, or one the control does not sit in, is not its card", () => {
+  const html = { parentElement: null }, body = { parentElement: html };
+  const box = (rect, parent, bg = "rgb(255, 255, 255)") => ({
+    parentElement: parent,
+    cs: { borderLeftStyle: "none", borderRightStyle: "none", borderLeftWidth: "0", borderRightWidth: "0", borderLeftColor: "rgb(0, 0, 0)", borderRightColor: "rgb(0, 0, 0)", backgroundColor: bg },
+    getBoundingClientRect: () => rect,
+  });
+  const cardOf = vm.runInNewContext(`
+    const painted = (c) => !!c && !/^(transparent|rgba\\(.*,\\s*0\\))$/.test(c);
+    ${fn("cardOf")}
+    cardOf
+  `, { document: { body, documentElement: html }, getComputedStyle: (el) => el.cs });
+  const plain = (rect) => cardOf({ parentElement: rect, getBoundingClientRect: () => ({ left: 406, right: 438, top: 415, bottom: 447 }) });
+  // Notion's pause button: the theme wrapper around it is painted and 0 wide.
+  const empty = box({ left: 0, right: 0, top: 0, bottom: 0 }, body);
+  assert.equal(plain(empty), null);
+  // A card the control sits in is still the card, and a painted box beside it is not.
+  const card = box({ left: 16, right: 450, top: 380, bottom: 520 }, body);
+  assert.deepEqual(JSON.parse(JSON.stringify(plain(card))), { left: 16, right: 450 });
+  const beside = box({ left: 0, right: 200, top: 380, bottom: 520 }, card);
+  assert.deepEqual(JSON.parse(JSON.stringify(plain(beside))), { left: 16, right: 450 });
+});
+
+test("a field narrowed with the important mark is put back with that mark", () => {
+  const keeper = vm.runInNewContext(`
+    const fixed = new Map(), freeze = () => {};
+    let journal = null;
+    ${statement("const SIDES =")}
+    ${fn("setProp")}
+    ${fn("putPad")}
+    ${statement("const styleOf =")}
+    ${statement("const SET_WHOLE =")}
+    ${fn("unsetProps")}
+    ({ setProp, putPad, unsetProps })
+  `, { getComputedStyle: (el) => ({ getPropertyValue: (prop) => el.style.getPropertyValue(prop) }) });
+  const field = { style: new Style() };
+  keeper.setProp(field, "max-width", "160px");
+  keeper.setProp(field, "margin-left", "40px");
+  const held = {
+    "max-width": field.style.getPropertyPriority("max-width"),
+    "margin-left": field.style.getPropertyPriority("margin-left"),
+  };
+  assert.equal(held["margin-left"], "important");
+  keeper.unsetProps(field, ["max-width", "margin-left"]);
+  // The placement used to put the words back with no mark. max-width is held again when it does not take; a margin is not.
+  keeper.setProp(field, "max-width", "160px", "");
+  keeper.setProp(field, "margin-left", "40px", "");
+  assert.equal(field.style.getPropertyPriority("margin-left"), "");
+  keeper.unsetProps(field, ["max-width", "margin-left"]);
+  keeper.putPad({ el: field, props: { "max-width": "160px", "margin-left": "40px" }, held });
+  assert.equal(field.style.getPropertyPriority("margin-left"), "important");
+  assert.equal(field.style.getPropertyValue("margin-left"), "40px");
+  assert.equal(field.style.getPropertyPriority("max-width"), "important");
+  // A pad tried with no mark is still put back with no mark.
+  keeper.unsetProps(field, ["max-width", "margin-left"]);
+  keeper.putPad({ el: field, props: { "padding-right": "12px" } });
+  assert.equal(field.style.getPropertyPriority("padding-right"), "");
+});
+
+test("a sheet floating clear of the top and bottom does not carry its fill under the strip", () => {
+  const carriedAmong = vm.runInNewContext(
+    `${fn("edgeBar")}\n${fn("meetsBar")}\n${fn("sameRun")}\n${fn("carriedAmong")}; carriedAmong`,
+    { windowHeight: () => 678 },
+  );
+  const box = (top, bottom, left = 0, right = 466) => ({ top, bottom, left, right, width: right - left, height: bottom - top });
+  const header = box(0, 56), tabs = box(56, 100), notice = box(0, 52), pushed = box(60, 116);
+  const footer = box(614, 678), player = box(550, 614), sheet = box(220, 540);
+  assert.deepEqual(carriedAmong([header, tabs, sheet, player, footer]), [true, true, false, true, true]);
+  assert.deepEqual(carriedAmong([footer, player, sheet, tabs, header]), [true, true, false, true, true]);
+  assert.deepEqual(carriedAmong([notice, pushed]), [true, true]);
+  assert.deepEqual(carriedAmong([sheet]), [false]);
+  assert.match(src, /reached\[strip\.side\]\) && carriesOn\(box\)/);
+  assert.match(src, /if \(noteWipe\(el\)\) return;\n    unsetProps\(el, BAR_PROPS\);/);
+  assert.match(src, /if \(getComputedStyle\(box\)\.visibility !== "hidden"\) restoreFitted\(box\);/);
+  assert.match(src, /if \(noteWipe\(box\)\) return;/);
+  assert.match(src, /if \(getComputedStyle\(el\)\.visibility === "hidden"\) return;/);
+  assert.match(src, /if \(r\.width < 1 \|\| r\.height < 1\) \{\n        for \(const c of el\.children\) if \(getComputedStyle\(c\)\.position === "absolute"\) walk\(c\);/);
+});
+
+test("the field fallback keeps the mark the trial used, and narrows on the side the control came from", () => {
+  assert.match(src, /narrowed\(field, fr, px, R \? "right" : "left"\)/);
+  assert.match(src, /held\[p\] = field\.style\.getPropertyPriority\(p\)/);
+  assert.match(src, /gave\.push\(\{ el: field, props, held \}\)/);
+  assert.match(src, /function narrowed\(box, r, px, on\)/);
+  assert.match(src, /roomSides\(r, px, on\)/);
+  assert.match(src, /for \(const s of \[\.\.\.inner, \.\.\.made\]\) putPad\(s\);/);
 });
