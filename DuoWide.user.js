@@ -2218,10 +2218,14 @@
       guardEdge();
       const boxes = new Set(fixedBoxes()), was = bars;
       bars = new Set(boxes);
+      wipeSeen = new Set();
+      backedOff = new Set();
       // The page's own geometry, including a bar a sizeless fixed box shows in its place: a later look would otherwise
-      // measure a bar already ended at the strip.
-      for (const box of was) restoreFitted(box);
-      for (const box of boxes) restoreFitted(box);
+      // measure a bar already ended at the strip. The overwrite is counted before that fit is taken back, or the
+      // saved style the count reads is already gone.
+      for (const box of boxes) {
+        if (getComputedStyle(box).visibility !== "hidden") restoreFitted(box);
+      }
       markCarried(boxes);
       pages = new Set();
       for (const box of [...boxes]) {
@@ -2491,7 +2495,15 @@
     return on;
   }
   let carried = new Set();
+  let wipeSeen = new Set(), backedOff = new Set();
+  function noteWipe(box) {
+    if (wipeSeen.has(box)) return backedOff.has(box);
+    wipeSeen.add(box);
+    if (wiped(box)) backedOff.add(box);
+    return backedOff.has(box);
+  }
   function restoreFitted(el) {
+    if (noteWipe(el)) return;
     unsetProps(el, BAR_PROPS);
     const r = el.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) {
@@ -2581,7 +2593,7 @@
     const { lo, hi, min, max } = band;
     painting.delete(box);
     bars.add(box);
-    if (wiped(box)) return;
+    if (noteWipe(box)) return;
     unsetProps(box, BAR_PROPS);
     const r = box.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) {
@@ -5749,6 +5761,8 @@
       }
       if (!found.size) return;
       frozen = new Map();
+      wipeSeen = new Set();
+      backedOff = new Set();
       try { for (const c of found) clearBar(c, band); } finally { thaw(); }
       if (changes) changes.takeRecords();  // its own restyling
     });
