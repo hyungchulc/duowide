@@ -1920,6 +1920,13 @@
     if (!priority && SIDES.test(prop) && /^[\d.]+px$/.test(value) && Math.abs(parseFloat(getComputedStyle(el).getPropertyValue(prop)) - parseFloat(value)) > 0.01) el.style.setProperty(prop, value, "important");
     saved[prop][2] = styleOf(el, prop);  // (ours, as it reads back: see taken)
   }
+  // A pad is put back the way the look set it. Most are set with no mark, and a side that does not take is then held
+  // as the page holds its own (see SIDES). A field narrowed so a control at its end could slide in is held with the
+  // mark the trial used: narrowed() sets the margin with it, and a margin put back with no mark loses to a page rule
+  // of margin-left: 0 !important, while the narrower width stays. (A 200px field tried at 40–200 came back at 0–160.)
+  function putPad(m) {
+    for (const [p, v] of Object.entries(m.props)) setProp(m.el, p, v, m.held && p in m.held ? m.held[p] : "");
+  }
   const styleOf = (el, prop) => el.style.getPropertyValue(prop) + "!" + el.style.getPropertyPriority(prop);
   // What of ours on a box the page has written over since: a page's script that writes a box's whole style anew (its
   // cssText, its style attribute) drops ours with it.
@@ -4451,8 +4458,8 @@
   // stretched to their boxes: one the page crops to its box or fits into it shows as it was, only less of it or smaller).
   // (Its left margin is held, or a box the page centers would center in what is left: namu.wiki's did, its right side
   // still under the strip.)
-  function narrowed(box, r, px) {
-    const cs = getComputedStyle(box), sides = Object.fromEntries(roomSides(r, px)), L = sides.left || 0, R = sides.right || 0;
+  function narrowed(box, r, px, on) {
+    const cs = getComputedStyle(box), sides = Object.fromEntries(roomSides(r, px, on)), L = sides.left || 0, R = sides.right || 0;
     if (L + R < 1) return false;
     const pics = picturesIn(box), stretched = pics.filter((p) => p.localName !== "svg" && getComputedStyle(p).objectFit === "fill");
     const shape = (p) => { const q = p.getBoundingClientRect(); return q.height ? q.width / q.height : 0; };
@@ -5164,8 +5171,12 @@
             if (px < 1 || fr.width - px < Math.max(pt(TAP) * 2, 80)) { ok = false; break; }
             const room = makeRoom(field, px, true, false, true, true, R ? "right" : "left");
             if (room) { gave.push({ el: field, ...room }); continue; }
-            if (!narrowed(field, fr, px)) { ok = false; break; }
-            gave.push({ el: field, props: { "max-width": field.style.getPropertyValue("max-width"), "margin-left": field.style.getPropertyValue("margin-left") } });
+            if (!narrowed(field, fr, px, R ? "right" : "left")) { ok = false; break; }
+            // (The mark each word was tried with, so the placement puts the field back where the trial checked it.)
+            const props = { "max-width": field.style.getPropertyValue("max-width"), "margin-left": field.style.getPropertyValue("margin-left") };
+            const held = {};
+            for (const p of Object.keys(props)) held[p] = field.style.getPropertyPriority(p);
+            gave.push({ el: field, props, held });
           }
           if (ok && gave.length) {
             now = marks(scope || document.body, r.top, r.bottom);
@@ -5202,7 +5213,7 @@
       if (!stillStuck(el)) continue;
       if (!pad) { if (forGood(el)) grew = true; continue; }
       if (padded.has(pad.el)) continue;
-      for (const [p, v] of Object.entries(pad.props)) setProp(pad.el, p, v, "");
+      putPad(pad);
       trace(el, "pad", pad.el, "taken again: it can't slide over");
       pads.push(pad);
       padded.add(pad.el);
@@ -5267,7 +5278,7 @@
         !broken(seen, now) && !shrunk(seen, now) && !gone(seen, now);
       trace(m.el, "pad", m.el, back ? "given back: a box around it made room" : "kept: a box around it made room, not enough");
       if (back) { pads.splice(pads.indexOf(m), 1); padded.delete(m.el); continue; }
-      for (const [p, v] of Object.entries(m.props)) setProp(m.el, p, v, "");
+      putPad(m);
     }
     // So does a row given room for good at an earlier look, while the box around it was no row to make room: Apple's
     // list of links stood tall under the search opened over the bar, its bag button still fading out, and once the bar
@@ -5304,7 +5315,7 @@
         for (const m of made) pads.splice(pads.indexOf(m), 1);
         continue;
       }
-      for (const o of [...mine, ...made]) for (const [p, v] of Object.entries(o.props)) setProp(o.el, p, v, "");
+      for (const o of [...mine, ...made]) putPad(o);
     }
     for (const m of shifts) unsetProps(m.el, Object.keys(m.props));
 
@@ -5348,7 +5359,7 @@
     for (const m of pads) unsetProps(m.el, Object.keys(m.props));
     const rows = pads.filter((m) => !shifts.some((s) => s.el.contains(m.el)));
     for (const m of [...rows, ...shifts]) {
-      for (const [p, v] of Object.entries(m.props)) setProp(m.el, p, v, "");
+      putPad(m);
       movers.push({ el: m.el, props: m.props, row: rows.includes(m) && !m.by });
     }
     part("placed");

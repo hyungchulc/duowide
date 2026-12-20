@@ -173,3 +173,47 @@ test("a painted wrapper with no box, or one the control does not sit in, is not 
   const beside = box({ left: 0, right: 200, top: 380, bottom: 520 }, card);
   assert.deepEqual(JSON.parse(JSON.stringify(plain(beside))), { left: 16, right: 450 });
 });
+
+test("a field narrowed with the important mark is put back with that mark", () => {
+  const keeper = vm.runInNewContext(`
+    const fixed = new Map(), freeze = () => {};
+    let journal = null;
+    ${statement("const SIDES =")}
+    ${fn("setProp")}
+    ${fn("putPad")}
+    ${statement("const styleOf =")}
+    ${statement("const SET_WHOLE =")}
+    ${fn("unsetProps")}
+    ({ setProp, putPad, unsetProps })
+  `, { getComputedStyle: (el) => ({ getPropertyValue: (prop) => el.style.getPropertyValue(prop) }) });
+  const field = { style: new Style() };
+  keeper.setProp(field, "max-width", "160px");
+  keeper.setProp(field, "margin-left", "40px");
+  const held = {
+    "max-width": field.style.getPropertyPriority("max-width"),
+    "margin-left": field.style.getPropertyPriority("margin-left"),
+  };
+  assert.equal(held["margin-left"], "important");
+  keeper.unsetProps(field, ["max-width", "margin-left"]);
+  // The placement used to put the words back with no mark. max-width is held again when it does not take; a margin is not.
+  keeper.setProp(field, "max-width", "160px", "");
+  keeper.setProp(field, "margin-left", "40px", "");
+  assert.equal(field.style.getPropertyPriority("margin-left"), "");
+  keeper.unsetProps(field, ["max-width", "margin-left"]);
+  keeper.putPad({ el: field, props: { "max-width": "160px", "margin-left": "40px" }, held });
+  assert.equal(field.style.getPropertyPriority("margin-left"), "important");
+  assert.equal(field.style.getPropertyValue("margin-left"), "40px");
+  assert.equal(field.style.getPropertyPriority("max-width"), "important");
+  // A pad tried with no mark is still put back with no mark.
+  keeper.unsetProps(field, ["max-width", "margin-left"]);
+  keeper.putPad({ el: field, props: { "padding-right": "12px" } });
+  assert.equal(field.style.getPropertyPriority("padding-right"), "");
+});
+
+test("the field fallback keeps the mark the trial used, and narrows on the side the control came from", () => {
+  assert.match(src, /narrowed\(field, fr, px, R \? "right" : "left"\)/);
+  assert.match(src, /held\[p\] = field\.style\.getPropertyPriority\(p\)/);
+  assert.match(src, /gave\.push\(\{ el: field, props, held \}\)/);
+  assert.match(src, /function narrowed\(box, r, px, on\)/);
+  assert.match(src, /roomSides\(r, px, on\)/);
+});
