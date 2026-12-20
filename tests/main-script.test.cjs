@@ -223,7 +223,9 @@ test("a sheet floating clear of the top and bottom does not carry its fill under
   assert.deepEqual(carriedAmong([notice, pushed]), [true, true]);
   assert.deepEqual(carriedAmong([sheet]), [false]);
   assert.match(src, /reached\[strip\.side\]\) && carriesOn\(box\)/);
-  assert.match(src, /markCarried\(bars\)/);
+  assert.match(src, /for \(const box of was\) restoreFitted\(box\);\n      for \(const box of boxes\) restoreFitted\(box\);\n      markCarried\(boxes\)/);
+  assert.match(src, /if \(getComputedStyle\(el\)\.visibility === "hidden"\) return;/);
+  assert.match(src, /if \(r\.width < 1 \|\| r\.height < 1\) \{\n        for \(const c of el\.children\) if \(getComputedStyle\(c\)\.position === "absolute"\) walk\(c\);/);
 });
 
 test("the field fallback keeps the mark the trial used, and narrows on the side the control came from", () => {
