@@ -2218,6 +2218,7 @@
       guardEdge();
       const boxes = new Set(fixedBoxes()), was = bars;
       bars = new Set(boxes);
+      markCarried(bars);
       pages = new Set();
       for (const box of [...boxes]) {
         if (getComputedStyle(box).visibility !== "hidden" && clearBar(box, band)) { boxes.delete(box); pages.add(box); }  // (the page itself)
@@ -2456,11 +2457,43 @@
   // A bar meets the top or the bottom of the screen, or covers it, and its color carries on under the strip. A sheet
   // floating between them ends at the strip and the strip stays glass beside it: carried on, its fill stood as a slab
   // under the buttons, the height of the sheet and square where the sheet itself is not (his screenshot of Google's
-  // AI Mode sheet, 12-20).
-  function carriesOn(r) {
+  // AI Mode sheet, 12-20). A second bar fixed against one that carries on keeps its color too: tabs under a header,
+  // a header under a notice, a mini player over a bottom bar. The stack is read from every fixed box before any of
+  // them is ended at the strip, so the order they are found in does not decide it. A sheet that meets none of them
+  // stays out of the stack.
+  function edgeBar(r) {
     const H = windowHeight();
     return r.top <= 8 || r.bottom >= H - 8 || r.height >= H * 0.9;
   }
+  function meetsBar(a, b) {
+    return Math.abs(a.top - b.bottom) <= 8 || Math.abs(a.bottom - b.top) <= 8;
+  }
+  function sameRun(a, b) {
+    return Math.min(a.right, b.right) - Math.max(a.left, b.left) >= Math.min(a.width, b.width) * 0.8;
+  }
+  function carriedAmong(rects) {
+    const on = rects.map(edgeBar);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (let i = 0; i < rects.length; i++) {
+        if (on[i]) continue;
+        if (rects.some((q, j) => on[j] && meetsBar(rects[i], q) && sameRun(rects[i], q))) { on[i] = true; grew = true; }
+      }
+    }
+    return on;
+  }
+  let carried = new Set();
+  function markCarried(boxes) {
+    const items = [];
+    for (const el of boxes) {
+      const r = el.getBoundingClientRect();
+      if (r.width >= 1 && r.height >= 1) items.push({ el, r });
+    }
+    const on = carriedAmong(items.map((x) => x.r));
+    carried = new Set(items.filter((_, i) => on[i]).map((x) => x.el));
+  }
+  const carriesOn = (box) => carried.has(box);
   function carryOn(box, gap, cs) {
     const sides = typeof gap === "object" ? gap : { left: strip.side === "left" ? gap : 0, right: strip.side === "right" ? gap : 0 };
     const edge = blurs(cs) && ["Left", "Right"].every((s) => cs[`border${s}Style`] === "none" || !(parseFloat(cs[`border${s}Width`]) > 0)) && !stripesOf(box).length;
@@ -2558,7 +2591,7 @@
       if (strip.side === "both" && r.width <= h - l + 0.5) {
         nudge(box, r.left < l ? l - r.left : h - r.right);
         const a = box.getBoundingClientRect();
-        if (a.width >= h - l - 1 && carriesOn(r)) {
+        if (a.width >= h - l - 1 && carriesOn(box)) {
           carryOn(box, { left: a.left - min, right: max - a.right }, cs);
         }
         return;
@@ -2600,7 +2633,7 @@
         if (!painted(cs.backgroundColor)) setProp(box, "background-color", pc);
       }
       const reached = { left: r.left <= min + 1, right: r.right >= max - 1 };  // only bars that ran to the screen's edge (beside another window, either end)
-      if ((strip.side === "both" ? reached.left || reached.right : reached[strip.side]) && carriesOn(r)) {
+      if ((strip.side === "both" ? reached.left || reached.right : reached[strip.side]) && carriesOn(box)) {
         const gap = { left: reached.left ? left - min : 0, right: reached.right ? max - right : 0 };
         carryOn(box, strip.side === "both" ? gap : gap[strip.side], cs);
       }

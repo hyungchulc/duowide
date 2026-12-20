@@ -211,12 +211,19 @@ test("a field narrowed with the important mark is put back with that mark", () =
 });
 
 test("a sheet floating clear of the top and bottom does not carry its fill under the strip", () => {
-  const carriesOn = vm.runInNewContext(`${fn("carriesOn")}; carriesOn`, { windowHeight: () => 678 });
-  assert.equal(carriesOn({ top: 0, bottom: 56, height: 56 }), true);
-  assert.equal(carriesOn({ top: 614, bottom: 678, height: 64 }), true);
-  assert.equal(carriesOn({ top: 0, bottom: 678, height: 678 }), true);
-  assert.equal(carriesOn({ top: 220, bottom: 540, height: 320 }), false);
-  assert.match(src, /reached\[strip\.side\]\) && carriesOn\(r\)/);
+  const carriedAmong = vm.runInNewContext(
+    `${fn("edgeBar")}\n${fn("meetsBar")}\n${fn("sameRun")}\n${fn("carriedAmong")}; carriedAmong`,
+    { windowHeight: () => 678 },
+  );
+  const box = (top, bottom, left = 0, right = 466) => ({ top, bottom, left, right, width: right - left, height: bottom - top });
+  const header = box(0, 56), tabs = box(56, 100), notice = box(0, 52), pushed = box(60, 116);
+  const footer = box(614, 678), player = box(550, 614), sheet = box(220, 540);
+  assert.deepEqual(carriedAmong([header, tabs, sheet, player, footer]), [true, true, false, true, true]);
+  assert.deepEqual(carriedAmong([footer, player, sheet, tabs, header]), [true, true, false, true, true]);
+  assert.deepEqual(carriedAmong([notice, pushed]), [true, true]);
+  assert.deepEqual(carriedAmong([sheet]), [false]);
+  assert.match(src, /reached\[strip\.side\]\) && carriesOn\(box\)/);
+  assert.match(src, /markCarried\(bars\)/);
 });
 
 test("the field fallback keeps the mark the trial used, and narrows on the side the control came from", () => {
