@@ -150,3 +150,26 @@ test("a box keeps the transition its style held once a look is over", () => {
     assert.equal(el.style.text, before);
   }
 });
+
+test("a painted wrapper with no box, or one the control does not sit in, is not its card", () => {
+  const html = { parentElement: null }, body = { parentElement: html };
+  const box = (rect, parent, bg = "rgb(255, 255, 255)") => ({
+    parentElement: parent,
+    cs: { borderLeftStyle: "none", borderRightStyle: "none", borderLeftWidth: "0", borderRightWidth: "0", borderLeftColor: "rgb(0, 0, 0)", borderRightColor: "rgb(0, 0, 0)", backgroundColor: bg },
+    getBoundingClientRect: () => rect,
+  });
+  const cardOf = vm.runInNewContext(`
+    const painted = (c) => !!c && !/^(transparent|rgba\\(.*,\\s*0\\))$/.test(c);
+    ${fn("cardOf")}
+    cardOf
+  `, { document: { body, documentElement: html }, getComputedStyle: (el) => el.cs });
+  const plain = (rect) => cardOf({ parentElement: rect, getBoundingClientRect: () => ({ left: 406, right: 438, top: 415, bottom: 447 }) });
+  // Notion's pause button: the theme wrapper around it is painted and 0 wide.
+  const empty = box({ left: 0, right: 0, top: 0, bottom: 0 }, body);
+  assert.equal(plain(empty), null);
+  // A card the control sits in is still the card, and a painted box beside it is not.
+  const card = box({ left: 16, right: 450, top: 380, bottom: 520 }, body);
+  assert.deepEqual(JSON.parse(JSON.stringify(plain(card))), { left: 16, right: 450 });
+  const beside = box({ left: 0, right: 200, top: 380, bottom: 520 }, card);
+  assert.deepEqual(JSON.parse(JSON.stringify(plain(beside))), { left: 16, right: 450 });
+});

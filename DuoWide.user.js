@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DuoWide
 // @namespace    https://github.com/hyungchulc/duowide
-// @version      2.0.22
+// @version      2.0.23
 // @description  Lets web pages use the whole iPhone Duo outer screen in Safari, under the side strip, and keeps what you tap clear of the strip.
 // @author       hyungchulc
 // @homepageURL  https://github.com/hyungchulc/duowide
@@ -3924,12 +3924,19 @@
   // or a color of its own, inside its border. (Slid out of its card, the head of GitHub's chart card on the right,
   // title and buttons, went over onto the card on the left, carrying that one's gear along onto its title: 11-03.)
   function cardOf(el) {
+    const held = el.getBoundingClientRect();
+    const midX = (held.left + held.right) / 2, midY = (held.top + held.bottom) / 2;
     for (let e = el.parentElement; e && e !== document.body && e !== document.documentElement; e = e.parentElement) {
       const cs = getComputedStyle(e);
       const lined = ["Left", "Right"].some((s) => !/^(none|hidden)$/.test(cs[`border${s}Style`]) && parseFloat(cs[`border${s}Width`]) > 0 && painted(cs[`border${s}Color`]));
       if (!lined && !painted(cs.backgroundColor)) continue;
       const b = e.getBoundingClientRect();
-      return { left: b.left + (parseFloat(cs.borderLeftWidth) || 0), right: b.right - (parseFloat(cs.borderRightWidth) || 0) };
+      const left = b.left + (parseFloat(cs.borderLeftWidth) || 0), right = b.right - (parseFloat(cs.borderRightWidth) || 0);
+      // A painted wrapper with no box, or one the control does not sit in, is not the card drawn around it. (Notion's
+      // pause button sat in a theme wrapper whose box was 0 wide, and the slide that would clear the strip was refused.)
+      if (right - left < 1 || b.bottom - b.top < 1) continue;
+      if (midX < left - 0.5 || midX > right + 0.5 || midY < b.top - 0.5 || midY > b.bottom + 0.5) continue;
+      return { left, right };
     }
     return null;
   }
@@ -5141,17 +5148,47 @@
           }
           now = made.includes(null) ? null : marks(scope || document.body, r.top, r.bottom);
         }
-        const takes = now ? liesOn([g, ...along.map((a) => a.el)], now).filter((m) => !under.some((u) => u.node === m.node)) : [];
+        let takes = now ? liesOn([g, ...along.map((a) => a.el)], now).filter((m) => !under.some((u) => u.node === m.node)) : [];
         const left = drawn.some(([i, parts]) => apart(i, parts));
+        // A control at the end of a field (a search bar's button laid over the field's end) would take the field's taps
+        // if it slid in alone. The field gives up its end, and the control lands on that new end, clear of the strip.
+        // (Naver's AI search button stayed under the strip: sliding it took the search field's taps, 12-19.)
+        const gave = [];
+        if (now && takes.length && !left && takes.every((m) => m.node.matches?.(FIELD))) {
+          const q = g.getBoundingClientRect(), R = both ? dx < 0 : right;
+          let ok = true;
+          for (const m of takes) {
+            const field = m.node, fr = field.getBoundingClientRect();
+            if (Math.min(fr.bottom, q.bottom) - Math.max(fr.top, q.top) < 0.6 * Math.min(fr.height, q.height)) { ok = false; break; }
+            const px = Math.ceil(R ? fr.right - (q.left - 4) : (q.right + 4) - fr.left);
+            if (px < 1 || fr.width - px < Math.max(pt(TAP) * 2, 80)) { ok = false; break; }
+            const room = makeRoom(field, px, true, false, true, true, R ? "right" : "left");
+            if (room) { gave.push({ el: field, ...room }); continue; }
+            if (!narrowed(field, fr, px)) { ok = false; break; }
+            gave.push({ el: field, props: { "max-width": field.style.getPropertyValue("max-width"), "margin-left": field.style.getPropertyValue("margin-left") } });
+          }
+          if (ok && gave.length) {
+            now = marks(scope || document.body, r.top, r.bottom);
+            takes = now ? liesOn([g, ...along.map((a) => a.el)], now).filter((m) => !under.some((u) => u.node === m.node)) : [];
+          } else ok = false;
+          if (!ok || !now || takes.length || worse(overlaps(seen, unit), overlaps(now, unit))) {
+            for (const m of gave) unsetProps(m.el, Object.keys(m.props));
+            gave.length = 0;
+            now = marks(scope || document.body, r.top, r.bottom);
+            takes = now ? liesOn([g, ...along.map((a) => a.el)], now).filter((m) => !under.some((u) => u.node === m.node)) : [];
+          }
+        }
         trace(g0, "shift", g, now ? (worse(overlaps(seen, unit), overlaps(now, unit)) ? "new overlap" : "no new overlap") : "words would not make way", scope, along.length ? "along " + along.length : "",
           now && now.filter((m) => !unit.contains(m.node) && now.some((i) => unit.contains(i.node) && covers(i.q, m.q))).map((m) => m.kind + ":" + (m.node.nodeType === 3 ? m.node.data.trim().slice(0, 20) : m.node.localName + "." + String(m.node.className).slice(0, 20))),
           takes.length ? "takes the taps of " + takes.map((m) => m.node.localName + "." + String(m.node.className).slice(0, 20)).join(", ") : "", left ? "drawn apart" : "");
         if (now && !takes.length && !left && !worse(overlaps(seen, unit), overlaps(now, unit)) && !broken(seen, now)) {
           shifts.push({ el: g, ...shift }, ...along);
           for (const m of made) pads.push({ ...m, by: g });  // they make way for it
+          for (const m of gave) pads.push({ ...m, by: g });
           break;
         }
         for (const m of made) if (m) unsetProps(m.el, Object.keys(m.props));
+        for (const m of gave) unsetProps(m.el, Object.keys(m.props));
         for (const a of along) unsetProps(a.el, Object.keys(a.props));
         unsetProps(g, Object.keys(shift.props));
       }
