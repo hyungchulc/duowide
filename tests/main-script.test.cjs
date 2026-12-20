@@ -216,4 +216,5 @@ test("the field fallback keeps the mark the trial used, and narrows on the side 
   assert.match(src, /gave\.push\(\{ el: field, props, held \}\)/);
   assert.match(src, /function narrowed\(box, r, px, on\)/);
   assert.match(src, /roomSides\(r, px, on\)/);
+  assert.match(src, /for \(const s of \[\.\.\.inner, \.\.\.made\]\) putPad\(s\);/);
 });
