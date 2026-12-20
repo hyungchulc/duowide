@@ -2453,6 +2453,14 @@
   // the border. (Not one with lines of its own down its sides, nor one whose paint has rows of other colors in it, which
   // a border can't draw: those keep the shadow.)
   const blurs = (cs) => !/^(none)?$/.test(cs.backdropFilter || cs.webkitBackdropFilter || "none");
+  // A bar meets the top or the bottom of the screen, or covers it, and its color carries on under the strip. A sheet
+  // floating between them ends at the strip and the strip stays glass beside it: carried on, its fill stood as a slab
+  // under the buttons, the height of the sheet and square where the sheet itself is not (his screenshot of Google's
+  // AI Mode sheet, 12-20).
+  function carriesOn(r) {
+    const H = windowHeight();
+    return r.top <= 8 || r.bottom >= H - 8 || r.height >= H * 0.9;
+  }
   function carryOn(box, gap, cs) {
     const sides = typeof gap === "object" ? gap : { left: strip.side === "left" ? gap : 0, right: strip.side === "right" ? gap : 0 };
     const edge = blurs(cs) && ["Left", "Right"].every((s) => cs[`border${s}Style`] === "none" || !(parseFloat(cs[`border${s}Width`]) > 0)) && !stripesOf(box).length;
@@ -2550,7 +2558,7 @@
       if (strip.side === "both" && r.width <= h - l + 0.5) {
         nudge(box, r.left < l ? l - r.left : h - r.right);
         const a = box.getBoundingClientRect();
-        if (a.width >= h - l - 1) {
+        if (a.width >= h - l - 1 && carriesOn(r)) {
           carryOn(box, { left: a.left - min, right: max - a.right }, cs);
         }
         return;
@@ -2592,7 +2600,7 @@
         if (!painted(cs.backgroundColor)) setProp(box, "background-color", pc);
       }
       const reached = { left: r.left <= min + 1, right: r.right >= max - 1 };  // only bars that ran to the screen's edge (beside another window, either end)
-      if (strip.side === "both" ? reached.left || reached.right : reached[strip.side]) {
+      if ((strip.side === "both" ? reached.left || reached.right : reached[strip.side]) && carriesOn(r)) {
         const gap = { left: reached.left ? left - min : 0, right: reached.right ? max - right : 0 };
         carryOn(box, strip.side === "both" ? gap : gap[strip.side], cs);
       }

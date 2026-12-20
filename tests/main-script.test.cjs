@@ -210,6 +210,15 @@ test("a field narrowed with the important mark is put back with that mark", () =
   assert.equal(field.style.getPropertyPriority("padding-right"), "");
 });
 
+test("a sheet floating clear of the top and bottom does not carry its fill under the strip", () => {
+  const carriesOn = vm.runInNewContext(`${fn("carriesOn")}; carriesOn`, { windowHeight: () => 678 });
+  assert.equal(carriesOn({ top: 0, bottom: 56, height: 56 }), true);
+  assert.equal(carriesOn({ top: 614, bottom: 678, height: 64 }), true);
+  assert.equal(carriesOn({ top: 0, bottom: 678, height: 678 }), true);
+  assert.equal(carriesOn({ top: 220, bottom: 540, height: 320 }), false);
+  assert.match(src, /reached\[strip\.side\]\) && carriesOn\(r\)/);
+});
+
 test("the field fallback keeps the mark the trial used, and narrows on the side the control came from", () => {
   assert.match(src, /narrowed\(field, fr, px, R \? "right" : "left"\)/);
   assert.match(src, /held\[p\] = field\.style\.getPropertyPriority\(p\)/);
