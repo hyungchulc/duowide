@@ -5231,7 +5231,7 @@
       for (const [p, v] of Object.entries(props)) setProp(row, p, v, "");
       if (stillStuck(el) || inner.some((s) => [s.el, ...s.el.querySelectorAll(CONTROL)].some((c) => c.matches(CONTROL) && stuckControl(c)))) {
         unsetProps(row, Object.keys(props));
-        for (const s of [...inner, ...made]) for (const [p, v] of Object.entries(s.props)) setProp(s.el, p, v, "");
+        for (const s of [...inner, ...made]) putPad(s);
         continue;
       }
       for (const s of [...inner, ...made]) { const list = s.by ? pads : shifts; list.splice(list.indexOf(s), 1); }
