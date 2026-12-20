@@ -2218,7 +2218,11 @@
       guardEdge();
       const boxes = new Set(fixedBoxes()), was = bars;
       bars = new Set(boxes);
-      markCarried(bars);
+      // The page's own geometry, including a bar a sizeless fixed box shows in its place: a later look would otherwise
+      // measure a bar already ended at the strip.
+      for (const box of was) restoreFitted(box);
+      for (const box of boxes) restoreFitted(box);
+      markCarried(boxes);
       pages = new Set();
       for (const box of [...boxes]) {
         if (getComputedStyle(box).visibility !== "hidden" && clearBar(box, band)) { boxes.delete(box); pages.add(box); }  // (the page itself)
@@ -2460,7 +2464,10 @@
   // AI Mode sheet, 12-20). A second bar fixed against one that carries on keeps its color too: tabs under a header,
   // a header under a notice, a mini player over a bottom bar. The stack is read from every fixed box before any of
   // them is ended at the strip, so the order they are found in does not decide it. A sheet that meets none of them
-  // stays out of the stack.
+  // stays out of the stack. The stack is read on the page's own geometry: a later look would otherwise measure a
+  // bar already ended at the strip, and a header that then wraps would leave the tabs under it. A hidden bar does
+  // not seed the stack, or a sheet under it would take the fill of a bar nobody sees. A fixed box with no size of
+  // its own is not a bar: the absolutely placed boxes it shows in its place are, the same ones the look fits.
   function edgeBar(r) {
     const H = windowHeight();
     return r.top <= 8 || r.bottom >= H - 8 || r.height >= H * 0.9;
@@ -2484,12 +2491,25 @@
     return on;
   }
   let carried = new Set();
+  function restoreFitted(el) {
+    unsetProps(el, BAR_PROPS);
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) {
+      for (const c of el.children) if (getComputedStyle(c).position === "absolute") restoreFitted(c);
+    }
+  }
   function markCarried(boxes) {
     const items = [];
-    for (const el of boxes) {
+    const walk = (el) => {
+      if (getComputedStyle(el).visibility === "hidden") return;
       const r = el.getBoundingClientRect();
-      if (r.width >= 1 && r.height >= 1) items.push({ el, r });
-    }
+      if (r.width < 1 || r.height < 1) {
+        for (const c of el.children) if (getComputedStyle(c).position === "absolute") walk(c);
+        return;
+      }
+      items.push({ el, r });
+    };
+    for (const el of boxes) walk(el);
     const on = carriedAmong(items.map((x) => x.r));
     carried = new Set(items.filter((_, i) => on[i]).map((x) => x.el));
   }
