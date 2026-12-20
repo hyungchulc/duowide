@@ -75,6 +75,8 @@ function barKeeper() {
     ${fn("wiped")}
     ({
       setProp,
+      wiped,
+      unsetProps,
       look(box, shadow) {
         if (wiped(box)) return "left alone";
         unsetProps(box, BAR_PROPS);
@@ -118,6 +120,29 @@ test("a bar that carries a style of ours without the mark stays fitted, and gets
   for (let i = 0; i < 4; i++) assert.equal(keeper.look(bar, "84px 0 0 0 white"), "fitted");
   keeper.letGo();
   assert.equal(bar.style.text, "");
+});
+
+test("a page that writes a fitted bar's width over twice is left at that width", () => {
+  const keeper = barKeeper(), bar = { style: new Style() };
+  const pass = () => {
+    if (keeper.wiped(bar)) return "left alone";
+    keeper.unsetProps(bar, ["width", "min-width", "box-shadow"]);
+    keeper.setProp(bar, "width", "382px");
+    keeper.setProp(bar, "min-width", "0px");
+    return "fitted";
+  };
+  assert.equal(pass(), "fitted");
+  bar.style.setProperty("width", "500px", "important");
+  assert.equal(pass(), "fitted");
+  bar.style.setProperty("width", "500px", "important");
+  assert.equal(pass(), "left alone");
+  assert.equal(bar.style.getPropertyValue("width"), "500px");
+  // Taking the fit back first drops the saved width the overwrite count reads, and the bar is fitted again.
+  const lost = { style: new Style() };
+  keeper.setProp(lost, "width", "382px");
+  lost.style.setProperty("width", "500px", "important");
+  keeper.unsetProps(lost, ["width"]);
+  assert.equal(keeper.wiped(lost), false);
 });
 
 test("a bar whose whole style the page writes anew twice is left alone, with the page's style", () => {
@@ -223,7 +248,9 @@ test("a sheet floating clear of the top and bottom does not carry its fill under
   assert.deepEqual(carriedAmong([notice, pushed]), [true, true]);
   assert.deepEqual(carriedAmong([sheet]), [false]);
   assert.match(src, /reached\[strip\.side\]\) && carriesOn\(box\)/);
-  assert.match(src, /for \(const box of was\) restoreFitted\(box\);\n      for \(const box of boxes\) restoreFitted\(box\);\n      markCarried\(boxes\)/);
+  assert.match(src, /if \(noteWipe\(el\)\) return;\n    unsetProps\(el, BAR_PROPS\);/);
+  assert.match(src, /if \(getComputedStyle\(box\)\.visibility !== "hidden"\) restoreFitted\(box\);/);
+  assert.match(src, /if \(noteWipe\(box\)\) return;/);
   assert.match(src, /if \(getComputedStyle\(el\)\.visibility === "hidden"\) return;/);
   assert.match(src, /if \(r\.width < 1 \|\| r\.height < 1\) \{\n        for \(const c of el\.children\) if \(getComputedStyle\(c\)\.position === "absolute"\) walk\(c\);/);
 });
