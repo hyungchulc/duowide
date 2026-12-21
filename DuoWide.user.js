@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DuoWide
 // @namespace    https://github.com/hyungchulc/duowide
-// @version      2.0.23
+// @version      2.0.24
 // @description  Lets web pages use the whole iPhone Duo outer screen in Safari, under the side strip, and keeps what you tap clear of the strip.
 // @author       hyungchulc
 // @homepageURL  https://github.com/hyungchulc/duowide
@@ -1406,7 +1406,8 @@
   // WebKit's _zoomToRevealFocusedElement heeds and nothing else does): it centers the field across the part it shows,
   // up to the page's edge, however far the page is from it. WebKit hands the field's focus to Safari as the page is
   // next drawn, asking what the last focus of it asked: the tap's own (its mousedown's) asks for the scroll, and a
-  // focus of the field focused already takes its place until the keyboard is up for it (WebPage::elementDidRefocus).
+  // focus of the field focused already takes its place while no keyboard is up (WebPage::elementDidRefocus; with one
+  // up, see steerDown).
   // So a field the reader taps, where Safari would slide the page, is focused again here as the tap's mouseup comes,
   // asking for no scroll, and again after the page's own handlers of its click; the tap has put the caret where it
   // landed. (Focused as the finger lifted, before the tap's own focus, the field went to Safari with that one after
@@ -1432,6 +1433,22 @@
     const t = tapUp, field = deepActive(), on = (n) => n instanceof Node && (field === n || field.contains(n));
     if (!t || !e.isTrusted || performance.now() - t.end > 1000 || !typesIn(field) || (field === t.was && t.keys) || !(on(t.target) || on(e.composedPath()[0]))) return;
     if (steered && steered.field === field) { field.focus({ preventScroll: true }); return; }  // (again, after the page's own)
+    keepPut(field, t);
+  }
+  // With the keyboard up, a focus of the field focused already counts for nothing: WebKit holds that the keyboard is up
+  // for whichever field is in focus until Safari has the next one (WebPage::shouldDispatchUpdateAfterFocusingElement),
+  // so a field the reader goes on to goes to Safari with its first focus, the tap's own. Focused again as its mouseup
+  // came, DC's password field, tapped with the keyboard up for the nickname field beside it, slid the page 84 points
+  // over and back (his recording, 12-21 00:26). So a field tapped while another is in focus, where Safari would slide
+  // the page, is focused here before that, as the tap's mousedown ends (after the page's own handlers of it), asking
+  // for no scroll; the tap's own focus of it then changes nothing. (With no keyboard up, the tap's own takes this one's
+  // place and the mouseup's takes its, as above. One its page or its label puts in focus while the keyboard is up for
+  // another goes to Safari with that focus all the same: see revealing.)
+  function steerDown(e) {
+    const t = tapUp, was = deepActive();
+    let field = e.composedPath()[0];
+    while (field instanceof HTMLElement && field.isContentEditable && field.parentElement && field.parentElement.isContentEditable) field = field.parentElement;
+    if (!t || !e.isTrusted || e.defaultPrevented || performance.now() - t.end > 1000 || !takesKeys(was) || field === was || !typesIn(field)) return;
     keepPut(field, t);
   }
   // A field the page focuses itself in answer to a tap (a search button that opens a search sheet with its field in
@@ -1879,6 +1896,7 @@
   let frozen = null;
   function freeze(el) {
     if (!frozen || frozen.has(el)) return;
+    unanchor(el);
     const whole = el.style.getPropertyValue("transition");
     frozen.set(el, (whole ? ["transition"] : TRANSITION).map((p) => [p, el.style.getPropertyValue(p), el.style.getPropertyPriority(p)]));
     el.style.setProperty("transition", "none", "important");
@@ -1892,6 +1910,38 @@
       el.style.removeProperty("transition");
       for (const [p, value, priority] of was) if (value) el.style.setProperty(p, value, priority);
     }
+    anchorAgain();
+  }
+  // A look tries room on a box and takes it back, measuring in between (see forGood, narrowed, tryPass). WebKit now
+  // holds what shows where it is as a box above it grows or shrinks (CSS scroll anchoring, in the page and in each box
+  // that scrolls), and it held it for one of the two and not the other, leaving the page scrolled by as much as the box
+  // changed in the trial: on a DC post of captures, each look tried room on the picture whose foot showed at the top
+  // (its 댓글 button under the strip), and each time he stopped scrolling the page jumped by the 82 to 104 points a
+  // picture lost (his recording, 12-20: "스크롤 내릴때마다 뭔가 바뀌는거같냐?"). What a look keeps it holds in place
+  // itself (see keepAnchor), and its measures read where boxes are in the window, which a scroll between two reads
+  // moves. So while the script restyles a box, the anchoring of the page and of each box around it that scrolls is off,
+  // on again once the new sizes are laid out. (On those boxes themselves: a sheet put in or taken out has WebKit work
+  // out the style of the whole page again, 20 ms on Apple's page each time, 100 on GitHub's.)
+  // (A box that scrolls -> its own overflow-anchor while ours holds it off; and the boxes gone up through to find them.)
+  const unanchored = new Map(), walked = new Set();
+  function unanchor(el) {
+    for (let e = el; e && !walked.has(e); e = up(e)) {
+      walked.add(e);
+      if (e !== document.documentElement) {
+        const cs = getComputedStyle(e);
+        if (/^(visible|clip)$/.test(cs.overflowX) && /^(visible|clip)$/.test(cs.overflowY)) continue;
+      }
+      unanchored.set(e, [e.style.getPropertyValue("overflow-anchor"), e.style.getPropertyPriority("overflow-anchor")]);
+      e.style.setProperty("overflow-anchor", "none", "important");
+    }
+  }
+  function anchorAgain() {
+    for (const [e, [value, priority]] of unanchored) {
+      if (value) e.style.setProperty("overflow-anchor", value, priority);
+      else e.style.removeProperty("overflow-anchor");
+    }
+    unanchored.clear();
+    walked.clear();
   }
 
   // A rule of the page's own marked !important wins over a box's style without the mark: Hyundai Card holds the sides of
@@ -5232,9 +5282,14 @@
         const left = drawn.some(([i, parts]) => apart(i, parts));
         // A control at the end of a field (a search bar's button laid over the field's end) would take the field's taps
         // if it slid in alone. The field gives up its end, and the control lands on that new end, clear of the strip.
-        // (Naver's AI search button stayed under the strip: sliding it took the search field's taps, 12-19.)
+        // (Naver's AI search button stayed under the strip: sliding it took the search field's taps, 12-19.) Not for
+        // another field: two side by side each make their own room, and the row is then given its room once (see
+        // forGood). A comment form as DC's had its nickname field give up its end to the password field slid in beside
+        // it, the form's room then laid the two over each other and was refused, and the comment box under them stayed
+        // under the strip (test/forgood.mjs, since 2.0.23).
         const gave = [];
-        if (now && takes.length && !left && takes.every((m) => m.node.matches?.(FIELD))) {
+        const holdsField = (u) => u.matches?.(FIELD) || !!u.querySelector?.(FIELD);
+        if (now && takes.length && !left && takes.every((m) => m.node.matches?.(FIELD)) && ![g, ...along.map((a) => a.el)].some(holdsField)) {
           const q = g.getBoundingClientRect(), R = both ? dx < 0 : right;
           let ok = true;
           for (const m of takes) {
@@ -6221,9 +6276,10 @@
       setTimeout(() => pin(true), 700);  // (should no scroll of the page's tell of it)
     });
     // A tap on a field, focused again as its mouseup comes where Safari would slide the page to it, and after the
-    // page's own handlers of its click (see steer). Its touches after the page's own listeners: a page that takes the
-    // touch for itself (preventDefault) is left to. So is a finger that came down on a page still scrolling: Safari
-    // only stops it there, and focuses nothing.
+    // page's own handlers of its click (see steer); with another field in focus, first as its mousedown ends (see
+    // steerDown). Its touches after the page's own listeners: a page that takes the touch for itself (preventDefault)
+    // is left to. So is a finger that came down on a page still scrolling: Safari only stops it there, and focuses
+    // nothing.
     let tap = null;
     addEventListener("touchstart", (e) => {
       const target = e.composedPath()[0];  // (in a page's own shadow tree, the field itself)
@@ -6239,6 +6295,7 @@
       tapUp = t && !e.touches.length && !e.defaultPrevented && e.timeStamp - t.at < 500 ? { ...t, end: performance.now() } : null;
       if (tapUp) tapped = tapUp;
     }, { passive: true });
+    addEventListener("mousedown", steerDown);
     addEventListener("mouseup", steer, true);
     addEventListener("click", (e) => { steer(e); tapUp = null; });
     addEventListener("focusin", steerFocused);

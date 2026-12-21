@@ -162,8 +162,11 @@ test("a box keeps the transition its style held once a look is over", () => {
     let frozen = null;
     ${fn("freeze")}
     ${fn("thaw")}
+    ${statement("const unanchored =")}
+    ${fn("unanchor")}
+    ${fn("anchorAgain")}
     (el) => { frozen = new Map(); freeze(el); const during = el.style.getPropertyValue("transition"); thaw(); return during; }
-  `, { document: { documentElement: { getBoundingClientRect() {} } } });
+  `, { document: { documentElement: { getBoundingClientRect() {} } }, up: (e) => e.parentElement, getComputedStyle: () => ({ overflowX: "visible", overflowY: "visible" }) });
   for (const set of [
     { "transition-delay": "0.2s" },  // a row of links coming in one after the other
     { "transition-duration": "300ms", "transition-delay": "0ms" },  // a carousel's script
@@ -173,6 +176,32 @@ test("a box keeps the transition its style held once a look is over", () => {
     const el = { style: new Style(set) }, before = el.style.text;
     assert.equal(looked(el), "none 0s ease 0s normal");
     assert.equal(el.style.text, before);
+  }
+});
+
+// Browsers hold what shows where it is as a box above it grows or shrinks (scroll anchoring), in the page and in each
+// box that scrolls: one look after another, as a look restyles boxes, the page and the boxes around them that scroll
+// hold nothing so, and get back what their own style held once it is over.
+test("while a look restyles boxes, the page and each box around them that scrolls anchor nothing", () => {
+  const box = (parentElement, overflowY = "visible", set = {}) => ({ parentElement, style: new Style(set), cs: { overflowX: overflowY === "visible" ? "visible" : "hidden", overflowY } });
+  const html = { ...box(null), getBoundingClientRect() {} }, body = box(html), app = box(body, "auto", { "overflow-anchor": "auto" }), post = box(app);
+  const pictures = [box(post), box(post)];
+  const look = vm.runInNewContext(`
+    ${statement("const TRANSITION =")}
+    let frozen = null;
+    ${fn("freeze")}
+    ${fn("thaw")}
+    ${statement("const unanchored =")}
+    ${fn("unanchor")}
+    ${fn("anchorAgain")}
+    (els, during) => { frozen = new Map(); for (const el of els) freeze(el); during(); thaw(); }
+  `, { document: { documentElement: html }, up: (e) => e.parentElement, getComputedStyle: (e) => e.cs });
+  const anchors = () => [html, body, app, post].map((e) => e.style.text);
+  for (let i = 0; i < 2; i++) {
+    let during;
+    look(pictures, () => { during = anchors(); });
+    assert.deepEqual(during, ["overflow-anchor: none !important", "", "overflow-anchor: none !important", ""]);
+    assert.deepEqual(anchors(), ["", "", "overflow-anchor: auto", ""]);
   }
 });
 
