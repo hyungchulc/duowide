@@ -277,7 +277,8 @@ test("a sheet floating clear of the top and bottom does not carry its fill under
   assert.deepEqual(carriedAmong([notice, pushed]), [true, true]);
   assert.deepEqual(carriedAmong([sheet]), [false]);
   assert.match(src, /reached\[strip\.side\]\) && carriesOn\(box\)/);
-  assert.match(src, /if \(noteWipe\(el\)\) return;\n    unsetProps\(el, BAR_PROPS\);/);
+  assert.match(src, /if \(noteWipe\(el\)\) return;\n    unbar\(el\);/);
+  assert.match(src, /function unbar\(box\) \{\n    unsetProps\(box, BAR_PROPS\);/);
   assert.match(src, /if \(getComputedStyle\(box\)\.visibility !== "hidden"\) restoreFitted\(box\);/);
   assert.match(src, /if \(noteWipe\(box\)\) return;/);
   assert.match(src, /if \(getComputedStyle\(el\)\.visibility === "hidden"\) return;/);

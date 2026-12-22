@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DuoWide
 // @namespace    https://github.com/hyungchulc/duowide
-// @version      2.0.24
+// @version      2.0.25
 // @description  Lets web pages use the whole iPhone Duo outer screen in Safari, under the side strip, and keeps what you tap clear of the strip.
 // @author       hyungchulc
 // @homepageURL  https://github.com/hyungchulc/duowide
@@ -2287,7 +2287,7 @@
       // the sheet closes) gets back what it had: still narrowed, the page would end at the strip, white beside it.
       for (const el of was) {
         if (bars.has(el) || !el.isConnected) continue;
-        if (el.getClientRects().length) { unsetProps(el, BAR_PROPS); painting.delete(el); } else bars.add(el);  // (hidden: seen to once it shows)
+        if (el.getClientRects().length) unbar(el); else bars.add(el);  // (hidden: seen to once it shows)
       }
       if (all) {
         lastFull = performance.now();
@@ -2308,25 +2308,59 @@
   }
 
   const painted = (c) => !!c && !/^(transparent|rgba\(.*,\s*0\))$/.test(c);
+  // A color as it shows through a box `o` opaque.
+  const thin = (color, o) => (o < 1 ? `color-mix(in srgb, ${color} ${+(o * 100).toFixed(1)}%, transparent)` : color);
 
   // The color a bar shows: its own background, or that of a layer covering it that carries the paint (a pseudo-element,
   // or a child the size of the bar, as Apple's navigation bar has). (The size inside its borders: one carrying its paint
-  // on by them is that much wider, see carryOn.)
+  // on by them is that much wider, see carryOn.) As much of it as shows: a dialog kept closed on the page holds its
+  // dimming layer faded out, and a dozen of those carried on in full stood black under the strip (IKEA).
   function paintOf(box) {
     const bcs = getComputedStyle(box), own = bcs.backgroundColor;
     if (painted(own)) return own;
     const b0 = box.getBoundingClientRect(), [bt, br, bb, bl] = ["Top", "Right", "Bottom", "Left"].map((s) => parseFloat(bcs[`border${s}Width`]) || 0);
     const r = { left: b0.left + bl, right: b0.right - br, top: b0.top + bt, bottom: b0.bottom - bb, width: b0.width - bl - br, height: b0.height - bt - bb };
     for (const pe of ["::before", "::after"]) {
-      const cs = getComputedStyle(box, pe);
-      if (cs.content !== "none" && /absolute|fixed/.test(cs.position) && painted(cs.backgroundColor) &&
-        parseFloat(cs.width) >= r.width - 1 && parseFloat(cs.height) >= r.height - 1) return cs.backgroundColor;
+      const cs = getComputedStyle(box, pe), o = cs.visibility === "visible" ? parseFloat(cs.opacity) : 0;
+      if (cs.content !== "none" && /absolute|fixed/.test(cs.position) && painted(cs.backgroundColor) && o &&
+        parseFloat(cs.width) >= r.width - 1 && parseFloat(cs.height) >= r.height - 1) return thin(cs.backgroundColor, o);
     }
+    const cover = coverOf(box, r);
+    return cover ? thin(getComputedStyle(cover).backgroundColor, showsIn(box, cover)) : null;
+  }
+  // How much of a box shows, through its own opacity and those of the boxes between it and `box`: none of one hidden.
+  function showsIn(box, c) {
+    let o = getComputedStyle(c).visibility === "visible" ? 1 : 0;
+    for (let e = c; o && e !== box; e = e.parentElement) o *= parseFloat(getComputedStyle(e).opacity);
+    return o;
+  }
+  // The box in a bar as large as it (as `r`) that carries its paint.
+  function coverOf(box, r = box.getBoundingClientRect()) {
     for (const c of box.querySelectorAll(":scope > *, :scope > * > *")) {
       const b = c.getBoundingClientRect();
       if (Math.abs(b.left - r.left) > 1 || Math.abs(b.right - r.right) > 1 || Math.abs(b.top - r.top) > 1 || Math.abs(b.bottom - r.bottom) > 1) continue;
-      const bg = getComputedStyle(c).backgroundColor;
-      if (painted(bg)) return bg;
+      if (painted(getComputedStyle(c).backgroundColor) && showsIn(box, c)) return c;
+    }
+    return null;
+  }
+
+  // The one box in a bar that draws at the strip, as large as the bar or a part of it (Naver search's tabs, shorter than
+  // the fixed box around them, which draws nothing). None where more than one box runs to that edge, and none in a box
+  // over the whole screen: what floats in one ends at the strip.
+  function soleOf(box) {
+    const big = coverOf(box);
+    if (big || box.getBoundingClientRect().height >= windowHeight() * 0.8) return big;
+    for (let e = box, i = 0; i < 4; i++) {
+      const r = e.getBoundingClientRect(), at = [...e.children].filter((c) => {
+        const q = c.getBoundingClientRect(), cs = getComputedStyle(c);
+        return q.height > 0.5 && q.width >= r.width / 2 && cs.visibility === "visible" && cs.opacity !== "0" &&
+          (strip.side === "left" || Math.abs(q.right - r.right) <= 1) && (strip.side === "right" || Math.abs(q.left - r.left) <= 1);
+      });
+      if (at.length !== 1) return null;
+      e = at[0];
+      const cs = getComputedStyle(e);
+      if (painted(cs.backgroundColor)) return e;
+      if (hasLines(cs) || casts(cs)) return null;
     }
     return null;
   }
@@ -2360,29 +2394,98 @@
     if (bg) out.push(`${right ? gap : -gap}px 0 0 0 ${bg}`);
     return out.length ? out.join(", ") : null;
   }
-  // The rows of other colors a bar's paint has at its edge on that side, and its lines along its top or bottom: [top,
-  // bottom, color], from the bar's top. (Beside another window, at either end.)
-  function stripesOf(box, side = strip.side, bg = paintOf(box)) {
-    if (side === "both") return [...stripesOf(box, "left", bg), ...stripesOf(box, "right", bg)];
-    const right = side === "right", r = box.getBoundingClientRect(), cs = getComputedStyle(box), rows = [];
+  // The rows of other colors a bar's paint has at its edge on that side, and the lines along the top or bottom of it and
+  // of the boxes in it: [top, bottom, color, mine], from the bar's top, `mine` where the bar itself draws it and not a
+  // box in it. (Beside another window, at either end.) A notice's line is often on a box inside the fixed one: PyPI's
+  // orange line under its notice stopped at the strip, the notice's color going on without it (his screenshot, 12-22).
+  // It goes on whatever draws it: a border, a ::before or ::after laid along the box (Naver's home), a shadow with no
+  // blur; and where it hangs out of the bar by a little, on a box a line taller than the bar (Reddit's header). `lines`
+  // false leaves those out, for what tells by the rows how a bar is to be carried on (see carryOn).
+  function stripesOf(box, side = strip.side, bg = paintOf(box), lines = true) {
+    if (side === "both") return [...stripesOf(box, "left", bg, lines), ...stripesOf(box, "right", bg, lines)];
+    const right = side === "right", r = box.getBoundingClientRect(), own = getComputedStyle(box), rows = [];
     if (r.height >= windowHeight() * 0.8) return rows;
-    // (A row that reaches the edge sits in boxes that do.)
-    const walk = (e, depth) => {
-      for (const c of e.children) {
-        const q = c.getBoundingClientRect();
-        if (q.width < r.width / 2 || Math.abs(right ? q.right - r.right : q.left - r.left) > 1 || q.bottom <= r.top || q.top >= r.bottom) continue;
-        const color = getComputedStyle(c).backgroundColor;
-        if (painted(color) && color !== bg) rows.push([Math.max(q.top, r.top) - r.top, Math.min(q.bottom, r.bottom) - r.top, color]);
-        if (depth < 4 && rows.length < 12) walk(c, depth + 1);
+    // (Drawn out of the bar, a row lies under what hangs there as well: only one that can't be seen through, or on a box
+    // that can't, looks the same there.)
+    const hang = lines && own.overflowY === "visible" ? 8 : 0, solid = (c) => /^rgb\(/.test(c);
+    let mine = true;
+    const row = (top, bottom, color, fade, backed) => {
+      const out = fade === 1 && (backed || solid(color)) ? hang : 0;
+      const t = top < r.top - out ? r.top : top, b = bottom > r.bottom + out ? r.bottom : bottom;
+      if (b > t && painted(color)) rows.push([t - r.top, b - r.top, thin(color, fade), mine]);
+    };
+    const ground = (color, fade) => color === bg || thin(color, fade) === bg;
+    const linesOf = (cs, q, fade = 1, thick = 1) => {
+      const backed = solid(cs.backgroundColor), w = (k) => parseFloat(cs[`border${k}Width`]) * thick;
+      if (lineAt(cs, "Top")) row(q.top, q.top + w("Top"), cs.borderTopColor, fade, backed);
+      if (lineAt(cs, "Bottom")) row(q.bottom - w("Bottom"), q.bottom, cs.borderBottomColor, fade, backed);
+    };
+    // (A shadow straight up or down with no blur is a line: inside the box along its edge, or just past it. The bar's own
+    // past its edge goes on by itself or not at all.)
+    const hairsOf = (cs, q, fade) => {
+      for (const h of cs.boxShadow === "none" ? [] : cs.boxShadow.split(/,(?![^(]*\))/)) {
+        const m = /^\s*(.*?) (-?[\d.]+)px (-?[\d.]+)px (-?[\d.]+)px (-?[\d.]+)px( inset)?\s*$/.exec(h), y = m ? +m[3] : 0;
+        if (!y || +m[2] || +m[4] || +m[5] || Math.abs(y) > 8 || (cs === own && !m[6])) continue;
+        const from = m[6] ? (y > 0 ? q.top + (parseFloat(cs.borderTopWidth) || 0) : q.bottom - (parseFloat(cs.borderBottomWidth) || 0) + y) : y > 0 ? q.bottom : q.top + y;
+        row(from, from + Math.abs(y), m[1], fade, m[6] && solid(cs.backgroundColor));
       }
     };
-    walk(box, 1);
-    for (const k of ["Top", "Bottom"]) {
-      const w = parseFloat(cs[`border${k}Width`]) || 0, color = cs[`border${k}Color`];
-      if (w > 0 && cs[`border${k}Style`] !== "none" && painted(color)) rows.push(k === "Top" ? [0, w, color] : [r.height - w, r.height, color]);
-    }
+    const reaches = (q) => q.width >= r.width / 2 && Math.abs(right ? q.right - r.right : q.left - r.left) <= 1 && q.bottom > r.top - hang && q.top < r.bottom + hang;
+    const laid = (e, pe, at, fade) => {
+      const p = lines && laidOn(e, pe, at);
+      if (!p || !reaches(p.place)) return;
+      fade *= parseFloat(p.cs.opacity);
+      if (!ground(p.cs.backgroundColor, fade)) row(p.place.top, p.place.bottom, p.cs.backgroundColor, fade);
+      if (!endsAt(p.cs, side)) linesOf(p.cs, p.place, fade, p.thick);
+    };
+    // (A row that reaches the edge sits in boxes that do. One not shown, a menu kept faded out over the bar, has none.)
+    const walk = (e, depth, at, faded) => {
+      for (const c of e.children) {
+        const q = c.getBoundingClientRect();
+        if (!reaches(q)) continue;
+        const cs = getComputedStyle(c), fade = faded * parseFloat(cs.opacity), shown = cs.visibility === "visible";
+        if (!fade) continue;
+        const here = cs.position !== "static" || cs.transform !== "none" ? c : at;
+        if (shown) {
+          if (!ground(cs.backgroundColor, fade)) row(q.top, q.bottom, cs.backgroundColor, fade);
+          if (lines && !endsAt(cs, side)) { linesOf(cs, q, fade); hairsOf(cs, q, fade); }  // (a box closed off there, a field or a card, is not a line)
+          laid(c, "::before", here, fade);
+        }
+        if (depth < 4 && rows.length < 12) walk(c, depth + 1, here, fade);
+        if (shown) laid(c, "::after", here, fade);
+      }
+    };
+    laid(box, "::before", box, 1);
+    mine = false;
+    walk(box, 1, box, 1);
+    mine = true;
+    laid(box, "::after", box, 1);
+    linesOf(own, r);
+    if (lines) hairsOf(own, r, 1);
     return rows;
   }
+  // What a ::before or ::after placed absolutely draws: its style and its place, `at` the box it is placed in, and how
+  // much thinner than written its lines are (a hairline is often one drawn at twice its size and shrunk).
+  function laidOn(e, pe, at) {
+    const cs = getComputedStyle(e, pe);
+    if (cs.content === "none" || cs.position !== "absolute" || cs.opacity === "0" || cs.visibility !== "visible") return null;
+    const r = at.getBoundingClientRect(), a = getComputedStyle(at), n = (c, k) => parseFloat(c[k]) || 0;
+    const inner = cs.boxSizing === "border-box" ? 0 : 1, sum = (...ks) => inner * ks.reduce((t, k) => t + n(cs, k), 0);
+    const w = n(cs, "width") + sum("paddingLeft", "paddingRight", "borderLeftWidth", "borderRightWidth");
+    const h = n(cs, "height") + sum("paddingTop", "paddingBottom", "borderTopWidth", "borderBottomWidth");
+    const m = /^matrix\(([^)]*)\)/.exec(cs.transform), [sx, , , sy, dx, dy] = m ? m[1].split(",").map(Number) : [1, 0, 0, 1, 0, 0];
+    const [ox, oy] = cs.transformOrigin.split(" ").map(parseFloat);
+    const left = r.left + n(a, "borderLeftWidth") + n(cs, "left") + n(cs, "marginLeft") + ox * (1 - sx) + dx;
+    const top = r.top + n(a, "borderTopWidth") + n(cs, "top") + n(cs, "marginTop") + oy * (1 - sy) + dy;
+    return { cs, thick: sy, place: { left, top, width: w * sx, right: left + w * sx, bottom: top + h * sy } };
+  }
+  const lineAt = (cs, k) => parseFloat(cs[`border${k}Width`]) > 0 && cs[`border${k}Style`] !== "none" && painted(cs[`border${k}Color`]);
+  const hasLines = (cs) => ["Top", "Right", "Bottom", "Left"].some((k) => lineAt(cs, k));
+  // Whether a box casts a shadow around it.
+  const casts = (cs) => cs.boxShadow !== "none" && cs.boxShadow.split(/,(?![^(]*\))/).some((s) => !/\binset\b|transparent|rgba\([^)]*,\s*0\)/.test(s));
+  // Whether a box shows an end of its own on that side: a rounded corner, or a line down it.
+  const ENDS = { left: ["border-top-left-radius", "border-bottom-left-radius"], right: ["border-top-right-radius", "border-bottom-right-radius"] };
+  const endsAt = (cs, side) => ENDS[side].some((p) => parseFloat(cs.getPropertyValue(p)) > 1) || lineAt(cs, side === "right" ? "Right" : "Left");
 
   // What plays a video or shows a page laid in from elsewhere with buttons the script can't move: the frame itself, or a
   // video with the browser's own buttons. The buttons a page draws over its video move like any others, the picture
@@ -2430,7 +2533,8 @@
   // boxes settle after turning the phone, and pages move them (a notice sliding up, a bar hiding while scrolling).
   const BAR_PROPS = ["width", "min-width", "translate", "margin-left", "margin-right", "box-shadow", "padding-left", "padding-right", "box-sizing",
     "padding-top", "padding-bottom", "background-color", "--duowide-vw", "border-left-style", "border-left-width", "border-left-color",
-    "border-right-style", "border-right-width", "border-right-color"];
+    "border-right-style", "border-right-width", "border-right-color", "max-width",
+    "border-top-left-radius", "border-bottom-left-radius", "border-top-right-radius", "border-bottom-right-radius"];
   let bars = new Set();  // the fixed boxes at the last look, and what was fitted in place of one
   let pages = new Set(); // those of them that are the page itself (see clearBar)
 
@@ -2484,25 +2588,30 @@
     return scrolls(box, 0);
   }
 
-  // The color a bar ended at the strip carries on under the strip (see underOf), after the bar's own shadow. A bar may
-  // change its color as the page moves (a clear header over a cover picture turns solid further down): the color under
-  // the strip follows it a frame later, rather than once the page is still again.
+  // The color a bar ended at the strip carries on under the strip (see underOf), over the bar's own shadow: drawn over
+  // it, that shadow stood as a gray band down the strip's edge, where the bar was ended. A bar may change its color as
+  // the page moves (a clear header over a cover picture turns solid further down): the color under the strip follows it
+  // a frame later, rather than once the page is still again.
+  const overShadow = (under, own) => (own && own !== "none" ? `${under}, ${own}` : under);  // (the first shadow is drawn on top)
   const painting = new Map();  // bar ended at the strip -> { gap, own, last, edge }: the strip's width past it, its own shadow, ours, and whether a border carries it
   function paint(box) {
     const p = painting.get(box);
     if (p.edge) {
-      const want = paintOf(box) || "transparent";
-      if (want === p.last) return;
+      // (A background of its own runs on under its borders by itself: painted there too, a color that lets the page
+      // through showed twice as thick under the strip.)
+      const cs = getComputedStyle(box), own = painted(cs.backgroundColor) && cs.backgroundImage === "none" && cs.backgroundClip === "border-box";
+      const want = (!own && paintOf(box)) || "transparent";
+      if (want === p.last) return false;
       p.last = want;
       for (const side of ["left", "right"]) if (box.style.getPropertyValue(`border-${side}-style`) === "solid") setProp(box, `border-${side}-color`, want);
-      return;
+      return true;
     }
-    const under = underOf(box, p.gap);
-    const want = under && (p.own && p.own !== "none" ? `${p.own}, ${under}` : under);
-    if (want === p.last) return;
+    const under = underOf(box, p.gap), want = under && overShadow(under, p.own);
+    if (want === p.last) return false;
     p.last = want;
     if (want) setProp(box, "box-shadow", want);
     else unsetProps(box, ["box-shadow"]);
+    return true;
   }
   // A bar that blurs what is behind it (backdrop-filter) shows its paint over that blur, and a shadow beside it carries
   // the paint on under the strip but not the blur: what lay under the strip showed through it sharp, in other colors
@@ -2511,6 +2620,10 @@
   // paint, so that its blur goes on under the strip too, under the same paint; what it holds stays where it was, inside
   // the border. (Not one with lines of its own down its sides, nor one whose paint has rows of other colors in it, which
   // a border can't draw: those keep the shadow.)
+  // So does one with rounded corners at that end, or a shadow around it. Ended at the strip, it showed its corner there,
+  // in front of its own color going on: PyPI's banner at the foot of the page, its line curving down at the strip and
+  // starting again beside it, its shadow down the edge between them (his screenshot, 12-22: "아니 난 밑에 팝업말야.."). Run
+  // on under the strip it has its corner at the screen's edge, where the page drew it, and its shadow goes all along it.
   const blurs = (cs) => !/^(none)?$/.test(cs.backdropFilter || cs.webkitBackdropFilter || "none");
   // A bar meets the top or the bottom of the screen, or covers it, and its color carries on under the strip. A sheet
   // floating between them ends at the strip and the strip stays glass beside it: carried on, its fill stood as a slab
@@ -2554,7 +2667,7 @@
   }
   function restoreFitted(el) {
     if (noteWipe(el)) return;
-    unsetProps(el, BAR_PROPS);
+    unbar(el);
     const r = el.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) {
       for (const c of el.children) if (getComputedStyle(c).position === "absolute") restoreFitted(c);
@@ -2576,40 +2689,142 @@
     carried = new Set(items.filter((_, i) => on[i]).map((x) => x.el));
   }
   const carriesOn = (box) => carried.has(box);
+  const coveredBy = new WeakMap();  // a bar that draws nothing itself -> the box in it that is carried on in its place
   function carryOn(box, gap, cs) {
     const sides = typeof gap === "object" ? gap : { left: strip.side === "left" ? gap : 0, right: strip.side === "right" ? gap : 0 };
-    const edge = blurs(cs) && ["Left", "Right"].every((s) => cs[`border${s}Style`] === "none" || !(parseFloat(cs[`border${s}Width`]) > 0)) && !stripesOf(box).length;
-    if (edge) {
-      const was = box.getBoundingClientRect();
+    const shut = (c) => ["left", "right"].some((s) => sides[s] > 0.5 && endsAt(c, s));
+    // (A fixed box is often only the frame of the one drawn, which has the corners and the shadow: carried on by the
+    // frame, square, the color stood beside the corner. A frame that cuts off what passes it runs on as well, by room
+    // inside it. Where that can't be, or another box around the drawn one cuts it off, the frame carries it on all the
+    // same, the corner squared.)
+    const cover = !painted(cs.backgroundColor) && !shut(cs) && !hasLines(cs) && !casts(cs) && !blurs(cs) && soleOf(box);
+    if (cover) {
+      const c = getComputedStyle(cover);
+      let cut = cover.parentElement;
+      while (cut !== box && getComputedStyle(cut).overflowX === "visible") cut = cut.parentElement;
+      const run = (shut(c) || casts(c)) && cut === box && !noteWipe(cover) && (cs.overflowX === "visible" || byRoom(box, sides, true));
+      if (run || shut(c)) coveredBy.set(box, cover);
+      if (run) { carryOn(cover, gap, c); return; }
+      squareOff(cover, c, sides);
+    }
+    const bg = paintOf(box), ended = !!bg && shut(cs), lines = hasLines(cs), blurred = blurs(cs);
+    const edge = ((blurred && !ended) || (!!bg && !lines && (ended || casts(cs)))) &&
+      ["Left", "Right"].every((s) => cs[`border${s}Style`] === "none" || !(parseFloat(cs[`border${s}Width`]) > 0)) &&
+      !stripesOf(box, strip.side, bg, !ended && !blurred).length && byBorder(box, sides);
+    if (!edge && (ended || blurred || (!!bg && casts(cs)))) {
+      if (byRoom(box, sides)) return;
+      // (Neither will do for it: it ends at the strip, its lines going on beside it with no end of their own there.)
+      if (ended && lines) squareOff(box, cs, sides);
+    }
+    painting.set(box, { gap, own: cs.boxShadow, last: null, edge });
+    paint(box);
+    if (box.getAnimations({ subtree: true }).length) repaintSoon(100);  // (a layer of it fading in)
+  }
+  function squareOff(el, cs, sides) { for (const [k, v] of Object.entries(squared(cs, sides))) setProp(el, k, v); }
+  function squared(cs, sides) {
+    const props = {};
+    for (const s of ["left", "right"]) {
+      if (!(sides[s] > 0.5) || !endsAt(cs, s)) continue;
+      const k = s === "right" ? "Right" : "Left";
+      if (lineAt(cs, k)) {  // (its width goes to the room inside: only made clear, it cut the lines along the top and bottom off at a slant)
+        props[`border-${s}-style`] = "none";
+        props[`padding-${s}`] = `${(parseFloat(cs[`padding${k}`]) || 0) + parseFloat(cs[`border${k}Width`])}px`;
+      }
+      for (const p of ENDS[s]) props[p] = "0px";
+    }
+    return props;
+  }
+  // Takes back what carried a bar on, and what ended it at the strip.
+  function unbar(box) {
+    unsetProps(box, BAR_PROPS);
+    painting.delete(box);
+    const cover = coveredBy.get(box);
+    if (cover) { coveredBy.delete(box); noteWipe(cover); unbar(cover); }
+  }
+  // Runs a bar ended at the strip on under it by a border there, or by room inside it (padding), as wide as the strip.
+  // True if what is inside is as wide as it was, where it was; put back if not.
+  function byBorder(box, sides) {
+    const was = box.getBoundingClientRect();
+    return runOn(box, () => {
       for (const side of ["left", "right"]) {
         if (!(sides[side] > 0.5)) continue;
         setProp(box, `border-${side}-style`, "solid");
         setProp(box, `border-${side}-width`, `${sides[side]}px`);
         setProp(box, `border-${side}-color`, "transparent");
       }
-      // (Its inside as wide as it was, where it was: one sized with its borders gets them added to its width, and a
-      // border on the left moves it over by as much.)
-      const now = () => { const r = box.getBoundingClientRect(), c = getComputedStyle(box); return { left: r.left + parseFloat(c.borderLeftWidth), width: r.width - parseFloat(c.borderLeftWidth) - parseFloat(c.borderRightWidth) }; };
-      let a = now();
-      if (Math.abs(a.width - was.width) > 0.5) { setProp(box, "width", `${parseFloat(getComputedStyle(box).width) + was.width - a.width}px`); a = now(); }
-      if (Math.abs(a.left - was.left) > 0.5) {
-        const t = getComputedStyle(box).translate, x = t === "none" ? 0 : parseFloat(t);
-        if (t === "none" || "translate" in (fixed.get(box) || {})) setProp(box, "translate", `${x + was.left - a.left}px 0px`);
-        else nudge(box, was.left - a.left);
-      }
-    }
-    painting.set(box, { gap, own: cs.boxShadow, last: null, edge });
-    paint(box);
-  }
-  let painter = 0;
-  function repaintSoon() {
-    if (painter || !painting.size) return;
-    painter = requestAnimationFrame(() => {
-      painter = 0;
-      if (!strip || passing()) return;
-      for (const box of [...painting.keys()]) if (box.isConnected) paint(box); else painting.delete(box);
-      if (changes) changes.takeRecords();  // its own restyling
+      return holdInside(box, was, () => { const r = box.getBoundingClientRect(), c = getComputedStyle(box); return { left: r.left + parseFloat(c.borderLeftWidth), width: r.width - parseFloat(c.borderLeftWidth) - parseFloat(c.borderRightWidth) }; });
     });
+  }
+  // By room inside it, a bar's own line along the top goes on to its corner at the screen's edge, and its shadow or its
+  // blur with it, which neither a border nor a shadow can draw. Only where all it holds then lies just where it did (a
+  // close button placed against its end would go back under the strip), and no box in it reaches that end in a color or
+  // with a line of its own, which would stop at the strip. (A line it draws by a ::before laid along it goes on as well.
+  // `frame`: the box in it that draws is to run on by itself.) Nor one that keeps something hidden to be placed against
+  // that end, or sized by the bar, a search laid over a header once it is opened: that would open with its close button
+  // under the strip, until the next look. (Not words kept for screen readers, a point wide where they stand in the text:
+  // PyPI's banner, folded to a line, holds some in the part it hides, and it was ended at the strip again once folded,
+  // clean while open; his screenshots, 12-22.)
+  function byRoom(box, sides, frame = false) {
+    const cs = getComputedStyle(box);
+    if (!frame && ((!painted(cs.backgroundColor) && coverOf(box)) || stripesOf(box).some((row) => !row[3]))) return false;
+    const byEnd = (p) => ["left", "right"].some((s) => sides[s] > 0.5 && p[s] !== "auto") || ["left", "right", "width", "minWidth", "marginLeft", "marginRight"].some((k) => p[k].includes("%"));
+    const waits = (e) => [...e.children].some((c) => {
+      const p = getComputedStyle(c);
+      if (/absolute|fixed/.test(p.position)) return !c.getClientRects().length && (p.position === "absolute" || holdsFixed(cs)) && byEnd(p);
+      return p.position === "static" && p.transform === "none" && waits(c);
+    });
+    if (waits(box)) return false;
+    const held = [box, ...box.querySelectorAll("*")], lie = () => held.map((e) => e.getBoundingClientRect());
+    if (["::before", "::after"].some((pe) => { const c = getComputedStyle(box, pe); return c.content !== "none" && c.position === "fixed"; })) return false;
+    const laid = () => ["::before", "::after"].map((pe) => laidOn(box, pe, box)?.place);
+    const same = (a, b, keys = ["left", "right", "top", "bottom"]) => keys.every((k) => Math.abs(a[k] - b[k]) < 1);
+    const was = box.getBoundingClientRect(), at = lie(), drew = laid();
+    return runOn(box, () => {
+      for (const s of ["left", "right"]) if (sides[s] > 0.5) setProp(box, `padding-${s}`, `${(parseFloat(cs.getPropertyValue(`padding-${s}`)) || 0) + sides[s]}px`);
+      holdInside(box, was, () => { const r = box.getBoundingClientRect(); return { left: r.left + sides.left, width: r.width - sides.left - sides.right }; });
+      const now = box.getBoundingClientRect(), draws = laid(), across = ["left", "right"], down = ["top", "bottom"];
+      return lie().every((q, i) => same(q, at[i], i ? undefined : down)) &&
+        drew.every((d, i) => (d && draws[i] ? same(draws[i], d, down) && (same(d, was, across) ? same(draws[i], now, across) : same(draws[i], d, across)) : !d && !draws[i]));
+    });
+  }
+  const RUN_PROPS = ["width", "max-width", "translate", "margin-left", "margin-right", ...["left", "right"].flatMap((s) => [`padding-${s}`, `border-${s}-style`, `border-${s}-width`, `border-${s}-color`])];
+  function runOn(box, put) {
+    const ours = fixed.get(box) || {}, had = RUN_PROPS.map((p) => [p, p in ours ? box.style.getPropertyValue(p) : null]);
+    if (put()) return true;
+    for (const [p, v] of had) if (v === null) unsetProps(box, [p]); else setProp(box, p, v);
+    return false;
+  }
+  // (A bar sized with its borders and padding gets them added to its width, one held to the width of the screen as it
+  // counts it is let past that, and what is put on its left moves it over by as much.)
+  function holdInside(box, was, now) {
+    const off = () => was.width - now().width, widen = () => setProp(box, "width", `${parseFloat(getComputedStyle(box).width) + off()}px`);
+    if (Math.abs(off()) > 0.5) widen();
+    if (off() > 0.5) { setProp(box, "max-width", "none"); if (Math.abs(off()) > 0.5) widen(); }
+    const dx = was.left - now().left;
+    if (Math.abs(dx) > 0.5) {
+      const t = getComputedStyle(box).translate, x = t === "none" ? 0 : parseFloat(t);
+      if (t === "none" || "translate" in (fixed.get(box) || {})) setProp(box, "translate", `${x + dx}px 0px`);
+      else nudge(box, dx);
+    }
+    return Math.abs(off()) < 1 && Math.abs(was.left - now().left) < 1;
+  }
+  // A layer of a bar fading in or out (a dialog's dimming layer, a header turning solid) is followed for as long as it
+  // changes, looked at for `ms` first; no longer than a second and a half, as some never end.
+  let painter = 0, paintAt = 0, paintTo = 0;
+  function repaintSoon(ms = 0) {
+    paintAt = performance.now();
+    paintTo = Math.max(paintTo, paintAt + ms);
+    if (!painter && painting.size) painter = requestAnimationFrame(repaint);
+  }
+  function repaint() {
+    painter = 0;
+    if (!strip || passing()) return;
+    let changed = false;
+    for (const box of [...painting.keys()]) if (!box.isConnected) painting.delete(box); else if (paint(box)) changed = true;
+    if (changes) changes.takeRecords();  // its own restyling
+    const now = performance.now();
+    if (changed) paintTo = now + 100;
+    if (now < Math.min(paintTo, paintAt + 1500)) painter = requestAnimationFrame(repaint);
   }
   // A bar the page lets go of, no longer fixed, stayed ended at the strip with its paint beside it until the next look,
   // a second or more later: DC's header, which becomes the top of its search screen as that opens over the results,
@@ -2644,7 +2859,7 @@
     painting.delete(box);
     bars.add(box);
     if (noteWipe(box)) return;
-    unsetProps(box, BAR_PROPS);
+    unbar(box);
     const r = box.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) {
       // A fixed box with no size of its own shows what it holds in boxes placed against it (a bottom bar's floating
@@ -3664,18 +3879,39 @@
     return out;
   }
 
-  let movers = [];          // { el, props }: what the script moved inside, and how
+  let movers = [];          // { el, props }: what the script moved inside, and how (a row it gave room: the control that was for, its colors then, see asIs)
   let unseen = new Set();   // controls the last look found under the strip, hidden (see changes)
   const insets = new Map(); // block -> its text nodes, given room for good: lines on the left, words around a link, rows for a control
   const roomed = new Map(); // row -> what it was given: room for good for a control (see forGood)
-  const early = new Set();  // of those, the rows given it while the page or its fonts were still coming (see scanMovers)
+  const early = new Map();  // of those, the rows given it while the page or its fonts were still coming (see scanMovers) -> what each was like then (see asIs)
   const anew = new Set();   // of those, the rows to decide anew at the next look, the page or its fonts having come since
   const coming = () => document.readyState !== "complete" || (!!document.fonts && document.fonts.status === "loading");
-  const roomFor = (row, props) => { insets.set(row, []); roomed.set(row, props); if (coming()) early.add(row); };
+  const roomFor = (row, props, gap, el) => { insets.set(row, []); roomed.set(row, props); shade(row, props, gap); hadPictures.set(row, new Set(widePictures(row))); if (coming()) early.set(row, { of: el }); };
+  const unroom = (row) => { insets.delete(row); roomed.delete(row); early.delete(row); shades.delete(row); shadeSizes.unobserve(row); };
+  // A page comes in parts, its styles after what they are for: Google's line with the place it searched from showed
+  // 0.08 seconds before its color came. Room in the box around the line had cut nothing until then, and it ended the
+  // line at the strip from there on, until the page had come (his recording, 12-22: "그 구글 위치 칸은 근데 딜레이가
+  // 약간있어보인다?ㅠ"). So what a row held and showed as it was given its room is kept while the page comes: the colors
+  // its room may end (see colorsOf), and how much is in it, how tall.
+  const colorsIn = (el, row) => {
+    const boxes = [row, ...[...row.children].slice(0, 200).filter((c) => !c.contains(el))];
+    for (let a = el.parentElement; a && a !== row; a = a.parentElement) boxes.push(a);
+    return boxes.map((b) => getComputedStyle(b).backgroundColor).filter(painted).join();
+  };
+  const asIs = (row, el) => ({ of: el, colors: colorsIn(el, row), size: row.getElementsByTagName("*").length + "," + Math.round(row.getBoundingClientRect().height) });
+  const changedSince = (row, was) => { const now = asIs(row, was.of); return now.colors !== was.colors || now.size !== was.size; };
+  // Room for good keeps every wide picture in the row its width (see shrunk), but not one that comes into it later:
+  // OpenAI's page puts its films in once their pause buttons stand there, and a film then ended a strip's width before
+  // its card did. A row such a picture has come into since is decided anew with it there.
+  const hadPictures = new WeakMap();  // row -> the wide pictures it held when it was given its room
+  const third = () => (strip.full - (strip.side === "both" ? 2 : 1) * strip.gap) / 3;
+  const widePictures = (row) => [...row.querySelectorAll("img, video, canvas")].filter((p) => p.getBoundingClientRect().width > third());
+  const gotPicture = (row) => widePictures(row).some((p) => !hadPictures.get(row).has(p));
   // A block given room for good by ending before the strip carries its color and border lines under the strip (see
   // underOf) for the height it had then: one that grows (a page's categories opened out) carries them again for its
   // new height, or its border's lines would paint a block of their color under the strip.
   const shades = new Map(); // block -> { gap, h }: the room it gave, and its height when its lines were drawn
+  const shade = (block, props, gap) => { if ("box-shadow" in props) { shades.set(block, { gap, h: block.getBoundingClientRect().height }); shadeSizes.observe(block); } };
   const shadeSizes = new ResizeObserver((entries) => {
     if (!strip) return;
     for (const { target } of entries) {
@@ -3686,7 +3922,7 @@
       s.h = h;
       unsetProps(target, ["box-shadow"]);
       const own = getComputedStyle(target).boxShadow, under = underOf(target, s.gap);
-      if (under) setProp(target, "box-shadow", own && own !== "none" ? `${own}, ${under}` : under, "");
+      if (under) setProp(target, "box-shadow", overShadow(under, own), "");
     }
     if (changes) changes.takeRecords();  // its own
   });
@@ -3969,13 +4205,26 @@
   // A bar whose padding moves nothing has its parts placed against its own edge (a menu's "all" button laid over the
   // end of its tabs): the bar ends before the strip instead, as on a narrower phone, and its color carries on under
   // the strip. Only a bar one line tall (a menu, tabs, a header), so that a banner keeps running under the strip, or,
-  // `tall`, words held to a few lines with a "more" laid over their end; and only if that changes nothing but its width.
+  // `tall`, words held to a few lines with a "more" laid over their end (or as tall as it says); and only if that
+  // changes nothing but its width.
   function narrowRoom(block, px, keepHeight, tall, on) {
     const b = block.getBoundingClientRect(), cs = getComputedStyle(block);
-    if (b.height > (tall ? 160 : 64) || framed(block)) return null;
+    if (b.height > (tall > 1 ? tall : tall ? 160 : 64) || framed(block)) return null;
     const by = Object.fromEntries(roomSides(b, px, on)), pl = by.left || 0, pr = by.right || 0;
     if (!pl && !pr) return null;
-    const extra = besides(cs);
+    const extra = besides(cs), field = block.matches(FIELD) || fieldFrames.has(block);
+    // One that draws a single color to its end, and no lines, keeps its width and gives up the room inside it, by a
+    // clear border: what is placed against its end is placed inside that, and its own color, its corners, its ring and
+    // its shadow go on to where the page drew them.
+    if (!field && painted(cs.backgroundColor) && cs.backgroundImage === "none" && cs.backgroundClip === "border-box" && !/^table/.test(cs.display) &&
+      !hasLines(cs) && !["Left", "Right"].some((s) => cs[`border${s}Style`] !== "none" && parseFloat(cs[`border${s}Width`]) > 0) && !stripesOf(block).length) {
+      const props = {};
+      for (const s of ["left", "right"]) if (by[s]) Object.assign(props, { [`border-${s}-style`]: "solid", [`border-${s}-width`]: `${by[s]}px`, [`border-${s}-color`]: "transparent" });
+      for (const [k, v] of Object.entries(props)) setProp(block, k, v, "");
+      const a = block.getBoundingClientRect();
+      if (Math.abs(a.left - b.left) < 1 && Math.abs(a.right - b.right) < 1 && (!keepHeight || Math.abs(a.height - b.height) < 1)) return { props };
+      unsetProps(block, Object.keys(props));
+    }
     // A margin narrows a bar sized by its parent; one given a width of its own is held to a narrower one.
     const kept = () => {
       const a = block.getBoundingClientRect();
@@ -3991,7 +4240,6 @@
     if (pl) held["margin-left"] = pr ? margins["margin-left"] : "auto";
     // A field is held to its narrower width first: what it sits in may end before the strip too (a search form with its
     // button), and it then fills that, rather than keeping a gap of its own before the button.
-    const field = block.matches(FIELD) || fieldFrames.has(block);
     for (const p of field ? [held, margins] : [margins, held]) {
       for (const [k, v] of Object.entries(p)) setProp(block, k, v, "");
       if (kept()) { props = p; break; }
@@ -3999,10 +4247,19 @@
     }
     if (!props) return null;
     const gap = strip.side === "both" ? { left: pl, right: pr } : pl + pr;
-    const under = !block.matches(FIELD) && !fieldFrames.has(block) && underOf(block, gap);  // (a field comes in whole)
+    // What is closed at that end comes in whole: a field, a box with a line drawn around it, and one that draws nothing
+    // itself but holds such a one, or one with round corners, as large as it. Carried on, its end stood at the strip in
+    // front of its own color (PyPI's search box, in a form that ended before the strip; a search box's frame, its button
+    // placed against its end). One closed only at the edge of the screen goes on to there, squared off at the strip.
+    const cover = !painted(cs.backgroundColor) && coverOf(block), drawn = cover ? getComputedStyle(cover) : cs;
+    const shut = ["left", "right"].filter((s) => by[s] && endsAt(drawn, s));
+    const line = ["Top", "Right", "Bottom", "Left"].some((k) => lineAt(drawn, k) && drawn[`border${k}Color`] !== drawn.backgroundColor);
+    const whole = field || (cover && cover.matches(FIELD)) || ((cover || line) && shut.some((s) => (s === "right" ? b.right < strip.full - 1 : b.left > 1)));
+    const under = !whole && underOf(block, gap);
     if (under) {
-      props["box-shadow"] = cs.boxShadow && cs.boxShadow !== "none" ? `${cs.boxShadow}, ${under}` : under;
-      setProp(block, "box-shadow", props["box-shadow"], "");
+      const more = { ...(line && !cover && squared(cs, by)), "box-shadow": overShadow(under, cs.boxShadow) };
+      for (const [k, v] of Object.entries(more)) setProp(block, k, v, "");
+      Object.assign(props, more);
     }
     return { props, gap };
   }
@@ -4171,7 +4428,10 @@
   // background pictures) and controls that show no words, small ones as icons ("icon") and big ones as pictures
   // ("photo": a photo, or a link laid over a whole card or title to tap anywhere on it). A control that shows words is
   // where its words are, not all of its box, which may span a whole card. Only those level with [top, bottom]; past
-  // `cap` nodes it gives up (null) rather than read a whole page.
+  // `cap` nodes it gives up (null) rather than read a whole page. (One with display: contents has no box, and says it
+  // does not show, but what it holds does. Taken at its word, all in it went unseen: IKEA's film at the top of its page
+  // is in one, and room made around it for its pause button ended it at the strip, the page's color beside it; his
+  // screenshot, 12-22.)
   function marks(scope, top, bottom, cap = 800) {
     const out = [], seen = new Map(), range = document.createRange();
     const shown = (el) => {
@@ -4191,7 +4451,7 @@
       if (cuts.has(el)) return cuts.get(el);
       const cs = getComputedStyle(el);
       let r = cs.position === "fixed" ? null : room(el.parentElement);  // (placed on the screen by itself)
-      if (cs.overflowX !== "visible" || cs.overflowY !== "visible") {
+      if (cs.display !== "contents" && (cs.overflowX !== "visible" || cs.overflowY !== "visible")) {
         const b = el.getBoundingClientRect();
         r = !r ? b : new DOMRect(Math.max(r.left, b.left), Math.max(r.top, b.top), Math.max(0, Math.min(r.right, b.right) - Math.max(r.left, b.left)),
           Math.max(0, Math.min(r.bottom, b.bottom) - Math.max(r.top, b.top)));
@@ -4207,8 +4467,10 @@
     // The lines a text shows: inside its own box (text kept for screen readers is pushed out of it), and cut where
     // the box cuts it off: at its padding, or where a title ends in an ellipsis, at its content's edge.
     const lines = (t) => {
+      if (!/\S/.test(t.data)) return [];
       let p = t.parentElement;
-      if (!p || !/\S/.test(t.data) || !shown(p)) return [];
+      while (p && getComputedStyle(p).display === "contents") p = p.parentElement;
+      if (!p || !shown(p)) return [];
       while (p.parentElement && /^(inline|contents)$/.test(getComputedStyle(p).display)) p = p.parentElement;  // the box its lines run in
       const ps = getComputedStyle(p), cut = ps.overflowX !== "visible", dots = cut && ps.textOverflow === "ellipsis";
       const b = p.getBoundingClientRect(), side = (k) => (parseFloat(ps[`border${k}Width`]) || 0) + (dots ? parseFloat(ps[`padding${k}`]) || 0 : 0);
@@ -4226,7 +4488,7 @@
       acceptNode(node) {
         if (node.nodeType !== Node.ELEMENT_NODE) return NodeFilter.FILTER_ACCEPT;
         if (/^(script|style|noscript|template)$/.test(node.localName) || node.ownerSVGElement) return NodeFilter.FILTER_REJECT;
-        if (node.checkVisibility && !node.checkVisibility()) return NodeFilter.FILTER_REJECT;  // not displayed
+        if (node.checkVisibility && !node.checkVisibility()) return getComputedStyle(node).display === "contents" ? NodeFilter.FILTER_SKIP : NodeFilter.FILTER_REJECT;  // not displayed
         const r = node.getBoundingClientRect();  // a box well above or below holds nothing level with it
         return r.height >= 1 && (r.bottom < top - 200 || r.top > bottom + 200) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
       },
@@ -4254,7 +4516,10 @@
       }
       if (!control && !picture) continue;
       const q = node.getBoundingClientRect();
-      if (!level(q, node.parentElement) || !shown(node)) continue;
+      // (A picture its page keeps hidden until it has loaded counts as the one it will be: without them Musinsa's banner
+      // was ended at the strip for its pager, and stood as wide as the page had it again once its pictures had come.)
+      const toCome = node.localName === "img" && !node.complete;
+      if (!level(q, node.parentElement) || !(shown(node) || (toCome && shown(node.parentElement)))) continue;
       // Where it is pressed, too: two of these on top of each other take each other's taps.
       if (control) out.push({ q, node, kind: "tap" });
       if (control) {
@@ -4364,7 +4629,7 @@
   // words with it (his screenshot, 12-09: "얘 왜 전체가 다 옮겨졌냐? 아이콘만이 아니라?"). Pictures a third of the page wide or
   // less may give a little (a menu's grid of tiles brought inside).
   const shrunk = (before, after) => {
-    const was = new Map(), big = (strip.full - (strip.side === "both" ? 2 : 1) * strip.gap) / 3;
+    const was = new Map(), big = third();
     for (const m of before) if (m.picture && m.q.width > big) was.set(m.node, m.q);
     return after.some((m) => { const q = was.get(m.node); return !!q && (m.q.width < q.width - 1 || Math.abs(m.q.left - q.left) > 1); });
   };
@@ -4489,7 +4754,7 @@
         return;
       }
       insets.set(block, nodes);
-      if ("box-shadow" in room.props) { shades.set(block, { gap: room.gap ?? px, h: block.getBoundingClientRect().height }); shadeSizes.observe(block); }
+      shade(block, room.props, room.gap);
     };
     // (Not in a pass: below what shows, nothing that shows moves, and the page is not scrolled under a moving finger,
     // which would lose the finger its hold (WebKit clears it with any scroll a script asks for that lands), or a glide,
@@ -4560,11 +4825,13 @@
     }
     return out;
   }
-  // Whether pictures fill most of a box (its caption aside), none of them a player.
+  // Whether pictures fill most of a box (its caption aside), none of them a player. (Not of a box of cards, each a
+  // picture over a title of its own: Microsoft's, between the words of its page, ended before the strip once their
+  // pictures came to half of the box.)
   const PICTURE = "img, canvas, svg";
   const picturesIn = (box) => (box.matches(PICTURE) ? [box] : [...box.querySelectorAll(PICTURE)].filter((p) => !(p.parentElement && p.parentElement.closest("svg"))));
   function pictured(box, r) {
-    if (box.matches(MEDIA) || box.querySelector(MEDIA)) return false;
+    if (box.matches(MEDIA) || box.querySelector(`${MEDIA}, h1, h2, h3, h4, h5, h6`)) return false;
     const seen = new Set();
     let area = 0;
     for (const p of picturesIn(box)) {
@@ -4650,13 +4917,17 @@
     // (unfolded and folded again) the same header kept them side by side (his report, 12-08: "열었다 접으면 위에 박스가
     // 좌우 완벽함 근데 애초에 작은거에서 열면 위아래로 됨"). So what was given for good while the page or its fonts were
     // still coming is handed back at the look after they have come and decided anew there, as on a page fitted afresh,
-    // the page held where it was. What is given on a page that has come stays for good, as before.
+    // the page held where it was; and before that, at the next look after the row's own styles have come, or more in it
+    // (see asIs). What is given on a page that has come stays for good, as before, unless a wide picture comes into it
+    // (see gotPicture).
+    if (!ahead) for (const row of roomed.keys()) {
+      if (row.isConnected && near(row.getBoundingClientRect()) && (gotPicture(row) || (early.has(row) && changedSince(row, early.get(row))))) anew.add(row);
+    }
     const again = ahead ? [] : [...anew].filter((row) => roomed.has(row));
     const stood = again.length ? anchorNow() : null;
     for (const row of again) {
       if (row.isConnected) unsetProps(row, Object.keys(roomed.get(row)));
-      insets.delete(row);
-      roomed.delete(row);
+      unroom(row);
     }
     const had = new Set(roomed.keys());  // (what this look gives for good is not in it: see the end)
     if (!ahead) {
@@ -4913,8 +5184,12 @@
     // items, painted in a color other than what shows around the row, reaching under the strip; then, whether the room
     // ended one of them before it. Such room waits for the control to slide over instead, and is taken only if it can't
     // (see cutting). (A row that ends before the strip as a whole carries the colors at its end on under it, see
-    // narrowRoom.)
-    const colorsOf = (el, row) => {
+    // narrowRoom.) So does a row of pictures or cards that slides sideways above or below the control: Naver's search
+    // lists its restaurants each with a row of photos under its name, and room in all of the entry for the star beside
+    // the name ended the photos at the strip. And one the control lies on a wide picture of, a banner's pager: room
+    // around Danawa's banner ended it at the strip three seconds after it came, its pictures as wide as its script had
+    // set them at the look (see shrunk) and set narrower by it after.
+    const colorsOf = (el, row, seen) => {
       let ground = "rgb(255, 255, 255)";
       for (let a = row; a; a = a.parentElement) { const c = getComputedStyle(a).backgroundColor; if (painted(c)) { ground = c; break; } }
       const out = [], take = (b) => {
@@ -4923,6 +5198,16 @@
       };
       for (let a = el.parentElement; a && a !== row; a = a.parentElement) take(a);
       for (const c of [...row.children].slice(0, 200)) if (!c.contains(el)) take(c);
+      const at = el.getBoundingClientRect(), slid = new Set();
+      for (const m of seen) {
+        const on = m.picture && m.q.width > third() && covers(m.q, at);
+        if (!hidden(m.q.left, m.q.right) || (!on && m.q.bottom > at.top && m.q.top < at.bottom)) continue;
+        const c = carouselOf(m.node.nodeType === Node.ELEMENT_NODE ? m.node : m.node.parentElement);
+        if (!c || slid.has(c) || c === row || !row.contains(c)) continue;
+        slid.add(c);
+        const q = c.getBoundingClientRect();
+        if (hidden(q.left, q.right) && (on || q.bottom <= at.top || q.top >= at.bottom)) out.push(c);
+      }
       return out;
     };
     const cutShort = (colors) => colors.some((b) => { const q = b.getBoundingClientRect(); return !hidden(q.left, q.right); });
@@ -4949,7 +5234,7 @@
         // (Words held to a few lines take new places under what is laid over their end: those are left out.)
         const held = kept.filter(([, , , h]) => h).map(([bl]) => bl), tall = held.length > 0 && seen.every((m) => m.kind !== "photo");
         const loose = (list) => list && list.filter((m) => !held.some((bl) => bl.contains(m.node)));
-        const colors = colorsOf(el, row);
+        const colors = colorsOf(el, row, seen);
         let done = false, behind = false;
         for (const narrow of [false, true]) {
           const tallToo = tall || (behind && seen.every((m) => m.kind !== "photo" || el.contains(m.node)));
@@ -4962,7 +5247,7 @@
           if (left) behind = true;
           trace(el, "pad", row, narrow ? "narrowed" : "padded", moved ? "moved" : "not moved", same ? "" : "text rewrapped", split ? "words broken" : "", small ? "picture shrunk or moved" : "", lost ? "gone from sight" : "", left ? "drawn apart" : "", cut ? "colors cut short" : "", now && (fresh ? "new overlap" : "no new overlap"), dbg && dbg.trace && now && fresh ? newPairs(seen, now, null, true) : "");
           if (moved && same && now && !fresh && !split && !small && !lost && !left && !cut) {
-            pads.push({ el: row, ...room });
+            pads.push({ el: row, ...room, of: el });
             padded.add(row);
             done = true;
             break;
@@ -5048,7 +5333,7 @@
         const seen = marks(row, b.top, b.bottom);
         if (!seen) continue;
         const kept = wrapped(row).filter((k) => !level(k));
-        const colors = colorsOf(el, row);
+        const colors = colorsOf(el, row, seen);
         // Room alone first. A row laid out on one line by flex may run onto more lines instead: a row of buttons (page
         // numbers up to "next") onto a second one where room alone leaves the last under the strip, and buttons beside
         // words (a card's title) onto a line of their own under them where room alone would squeeze the words or break
@@ -5059,23 +5344,40 @@
         const rest = runs ? kidsOf(row).filter((k) => k.nodeType === Node.ELEMENT_NODE && !k.contains(el)).map((k) => k.getBoundingClientRect().right) : [];
         const end = Math.max(...rest), inner = b.right - (parseFloat(rs.borderRightWidth) || 0) - (parseFloat(rs.paddingRight) || 0);
         const runRoom = right && rest.length && end <= hi + 0.5 ? Math.max(0, inner - end) : need(b);
-        for (const run of runs ? [false, true] : [false]) {
+        // What is placed against the row's own end stays there whatever room its padding makes. The row gives up its end
+        // whole then (see narrowRoom), its color going on to the edge, as the last thing for a control that can't slide
+        // over: Google's line with the place it searched from, "Choose area" on its end where its menu button
+        // would land. Room in the box around the line brought that button in before, and ended the line at the strip,
+        // the page's own color showing beside it (his screenshot, 12-22: "저기 빈곳 보이지?"). (Not a row that is a
+        // picture itself, or holds one that runs on under the strip: Ruliweb's row of pictures would end there for the
+        // arrow at its end.)
+        const drawn = rs.backgroundImage !== "none" || seen.some((m) => m.picture && m.kind === "photo" && hidden(m.q.left, m.q.right));
+        let laid = false;
+        for (const way of [...(runs ? ["", "run"] : [""]), "end"]) {
+          const run = way === "run";
+          if (way === "end" && (!laid || drawn)) continue;
           if (run) setProp(row, "flex-wrap", "wrap", "");
-          const room = makeRoom(row, run ? runRoom : need(b), false);
+          const room = makeRoom(row, run ? runRoom : need(b), false, false, way === "end", way === "end" ? Infinity : false);
           if (!room) {
             if (run) unsetProps(row, ["flex-wrap"]);
-            trace(el, "room for good", row, run ? "would not run on" : "row would change");
+            trace(el, "room for good", row, run ? "would not run on" : way ? "can't end" : "row would change");
             continue;
           }
           if (run) room.props["flex-wrap"] = "wrap";
           const a = row.getBoundingClientRect(), now = marks(row, a.top, a.bottom), left = apart(el, parts), cut = cutShort(colors);
           const stuck = stillStuck(el), narrow = !!now && squeezed(seen, now, c), split = !!now && broken(seen, now);
-          trace(el, "room for good", row, run ? "run onto more lines" : "", stuck ? "still stuck" : "in", kept.every(unchanged) ? "" : "text rewrapped", narrow ? "words squeezed" : "",
+          trace(el, "room for good", row, run ? "run onto more lines" : way ? "ended" : "", stuck ? "still stuck" : "in", kept.every(unchanged) ? "" : "text rewrapped", narrow ? "words squeezed" : "",
             split ? "words broken" : "", now && shrunk(seen, now) ? "picture shrunk or moved" : "", now && gone(seen, now) ? "gone from sight" : "", left ? "drawn apart" : "", cut ? "colors cut short" : "",
             now ? (worse(overlaps(seen, null, true), overlaps(now, null, true)) ? "new overlap" : "no new overlap") : "too much to read");
           const fits = !stuck && !left && kept.every(unchanged) && now && !split && !shrunk(seen, now) && !gone(seen, now) && !worse(overlaps(seen, null, true), overlaps(now, null, true));
+          if (way === "end") {
+            if (fits && !narrow) cutting.set(el, { row, props: room.props, gap: room.gap, good: true, ended: true });
+            unsetProps(row, Object.keys(room.props));
+            continue;
+          }
+          laid = laid || (!run && stuck);
           if (fits && !cut && !narrow) {
-            roomFor(row, room.props);
+            roomFor(row, room.props, undefined, el);
             return true;
           }
           if (fits && !cut && !tight) tight = { row, props: room.props };
@@ -5084,10 +5386,10 @@
           if (!stuck && !narrow && !split) break;  // (in, the words whole and about as wide as they were: running on is no help)
         }
       }
-      if (!tight) return false;
+      if (!tight || (cutting.get(el) || {}).ended) return false;
       for (const [p, v] of Object.entries(tight.props)) setProp(tight.row, p, v, "");
       trace(el, "room for good", tight.row, "words squeezed, taken: nothing better");
-      roomFor(tight.row, tight.props);
+      roomFor(tight.row, tight.props, undefined, el);
       return true;
     };
     part("lists");
@@ -5352,7 +5654,7 @@
     // that room gives its place back, the room bringing it in as well (it would move twice), or the room isn't taken.
     held = anchorNow();
     grew = false;
-    for (const [el, { row, props, good }] of cutting) {
+    for (const [el, { row, props, gap, good, ended }] of cutting) {
       if (!stillStuck(el) || padded.has(row) || insets.has(row)) continue;
       const inner = shifts.filter((s) => row.contains(s.el)), made = pads.filter((m) => m.by && inner.some((s) => s.el === m.by));
       for (const s of [...inner, ...made]) unsetProps(s.el, Object.keys(s.props));
@@ -5363,9 +5665,9 @@
         continue;
       }
       for (const s of [...inner, ...made]) { const list = s.by ? pads : shifts; list.splice(list.indexOf(s), 1); }
-      trace(el, good ? "room for good" : "pad", row, "colors cut short, taken: it can't slide over");
-      if (good) { roomFor(row, props); grew = true; }
-      else { pads.push({ el: row, props }); padded.add(row); }
+      trace(el, good ? "room for good" : "pad", row, ended ? "ended, taken: it can't slide over" : "colors cut short, taken: it can't slide over");
+      if (good) { roomFor(row, props, gap, el); grew = true; }
+      else { pads.push({ el: row, props, of: el }); padded.add(row); }
     }
     if (!ahead && grew) keepAnchor(held);
     // Room that hides some of its row (see gone) is the last resort, for a control nothing else brought in: the page
@@ -5375,7 +5677,7 @@
       const room = again();
       if (!room) continue;
       trace(el, "pad", row, "hiding some of it: nothing else brings it in");
-      pads.push({ el: row, ...room });
+      pads.push({ el: row, ...room, of: el });
       padded.add(row);
     }
     // Room is made once on the way in from the strip. A row that made room for one control may lie inside a box that
@@ -5412,7 +5714,7 @@
     // list of links stood tall under the search opened over the bar, its bag button still fading out, and once the bar
     // was a row again the buttons moved twice for good. (Only if it stays as tall: the page around it would move.)
     for (const [row, props] of [...roomed]) {
-      if (!row.isConnected) { roomed.delete(row); continue; }
+      if (!row.isConnected) { unroom(row); continue; }
       if (!pads.some((o) => !o.by && o.el !== row && o.el.contains(row))) continue;
       const b = row.getBoundingClientRect(), seen = marks(row, b.top, b.bottom);
       if (!seen) continue;
@@ -5423,7 +5725,7 @@
       const back = !!now && Math.abs(a.height - b.height) < 1 && inside.every((el) => !stuckControl(el)) && kept.every(unchanged) &&
         !worse(overlaps(seen, null, true), overlaps(now, null, true)) && !broken(seen, now) && !shrunk(seen, now) && !gone(seen, now);
       trace(row, "room for good", row, back ? "given back: a box around it made room" : "kept: a box around it made room, not enough");
-      if (back) { insets.delete(row); roomed.delete(row); continue; }
+      if (back) { unroom(row); continue; }
       for (const [p, v] of Object.entries(props)) setProp(row, p, v, "");
     }
     // (A group goes back with the buttons that came along with it and the words that made way for it.)
@@ -5488,8 +5790,11 @@
     const rows = pads.filter((m) => !shifts.some((s) => s.el.contains(m.el)));
     for (const m of [...rows, ...shifts]) {
       putPad(m);
-      movers.push({ el: m.el, props: m.props, row: rows.includes(m) && !m.by });
+      movers.push({ el: m.el, props: m.props, row: rows.includes(m) && !m.by, of: m.of });
     }
+    // (What each is like with all of the look's changes in place, see asIs. A pass leaves what the look before it noted.)
+    for (const [row, was] of early) if (was.colors === undefined) early.set(row, asIs(row, was.of));
+    for (const m of movers) if (!ahead || m.colors === undefined) m.colors = m.row && m.of && coming() ? colorsIn(m.of, m.el) : undefined;
     part("placed");
     if (parts) dbg.parts.push([Math.round(scrollY), ahead ? "pass" : "look", items.length, parts.ms]);
   }
@@ -5497,7 +5802,7 @@
   // ---------- watching ----------
 
   let changes = null;        // watches the page for new parts and switched classes
-  let refixTimer = 0, fullTimer = 0, lastScroll = 0, lastFull = -Infinity, touching = false, touchedAt = -Infinity;
+  let refixTimer = 0, fullTimer = 0, lastScroll = -Infinity, lastFull = -Infinity, touching = false, touchedAt = -Infinity;
   const refixSoon = (ms = 250) => { clearTimeout(refixTimer); refixTimer = setTimeout(() => refix(false), ms); };
   // Looking the page over lays it out a few times, which would hitch a scroll in motion: it waits until the page is
   // still and no finger is on it. A page that keeps changing (tickers, live scores) gets looked at once a second at
@@ -5636,7 +5941,7 @@
   // A pass, kept only if `check`, given the boxes it touched, finds nothing wrong once it has run (it says what is):
   // otherwise each style it set and the look's records are put back as they were.
   function tryPass(pass, check) {
-    const was = { insets: new Map(insets), roomed: new Map(roomed), early: new Set(early), shades: new Map(shades), ends: new Map(ends), movers: movers.slice() };
+    const was = { insets: new Map(insets), roomed: new Map(roomed), early: new Map(early), shades: new Map(shades), ends: new Map(ends), movers: movers.slice() };
     frozen = new Map();
     journal = new Map();
     let why = "failed", notes = null;
@@ -5693,8 +5998,29 @@
     for (const k of shades.keys()) if (!was.shades.has(k)) shadeSizes.unobserve(k);
     for (const [map, old] of [[insets, was.insets], [roomed, was.roomed], [shades, was.shades], [ends, was.ends]]) { map.clear(); for (const [k, v] of old) map.set(k, v); }
     early.clear();
-    for (const k of was.early) early.add(k);
+    for (const [k, v] of was.early) early.set(k, v);
     movers = was.movers;
+  }
+
+  // Runs `fn` before the next frame is drawn: in its animation frames or, asked for in one of the page's own, whose
+  // frame ours would miss, once that frame is laid out, as a box newly watched is told its size then. (Musinsa's home
+  // puts its banner in so: its pager lay under the strip for a third of a second, the page's script at work until the
+  // next frame.) What can't be told in the same frame any more waits for the next: the page's own height once `fn` has
+  // changed it, or `fn` when asked for as the page is told of a size. Safari has the page hear of that as an error, which
+  // it isn't: it doesn't.
+  let awaited = 0;  // how many of these are still to come, or came in this frame
+  addEventListener("error", (e) => { if (awaited && /^ResizeObserver loop/.test(e.message)) { e.stopImmediatePropagation(); e.preventDefault(); } }, true);
+  function beforeDrawn(fn) {
+    const run = (laidOut) => {
+      cancelAnimationFrame(frame);
+      laid.disconnect();
+      if (laidOut) requestAnimationFrame(() => { awaited--; });
+      else awaited--;
+      fn();
+    };
+    const laid = new ResizeObserver(() => run(true)), frame = requestAnimationFrame(() => run(false));
+    awaited++;
+    if (document.documentElement) laid.observe(document.documentElement);
   }
 
   // Words that come in run under the strip until that look, and would be seen to re-wrap once it comes (an article
@@ -5704,15 +6030,16 @@
   // those below what shows, up to the screens it fits ahead (see fitAhead): a feed's next posts come in as it scrolls.
   // Beside another window, what came in or changed takes its place in the middle in that frame first, scrolling or not
   // (a feed's next posts come in as it scrolls), see frameIn.
-  let linesFrame = 0;
+  let linesFrame = false;
   const fresh = new Set();    // what came in since the last frame
   const changed = new Set();  // and what changed, beside another window
   function fitLinesSoon(nodes, also = []) {
     for (const n of nodes) if (n.nodeType === Node.TEXT_NODE || (n.nodeType === Node.ELEMENT_NODE && !n.hasAttribute(MARK))) fresh.add(n);
     if (strip && strip.side === "both") for (const n of also) if (n.nodeType === Node.ELEMENT_NODE && !n.hasAttribute(MARK)) changed.add(n);
     if (linesFrame || (!fresh.size && !changed.size)) return;
-    linesFrame = requestAnimationFrame(() => {
-      linesFrame = 0;
+    linesFrame = true;
+    beforeDrawn(() => {
+      linesFrame = false;
       const came = [...fresh], moved = [...changed];
       fresh.clear();
       changed.clear();
@@ -5739,40 +6066,51 @@
     });
   }
 
-  // Boxes that come in once the page has been looked at, laid out under the strip where they show, have it looked over
-  // in the frame they come in, before Safari draws them, when it is still: what the page's script puts in once it has
-  // fetched it. Inven's home drew its loading screen first and its menu of games 1.8 seconds later, its last column under
-  // the strip for a third of a second, until the look (his recording, 11-03: "인벤 오른쪽 위 딜레이"). A box no wider
-  // than half the middle reaching under the strip, a column, a button, a card; a wider one, a row whose background runs
-  // on under the strip, is looked into. (All that came in a frame at once, and once a second at most, as the looks it
-  // would wait for (see refixAllSoon): a page that keeps putting boxes in, its ticker or its ads, isn't looked over in
-  // every frame. Less often while the looks leave those boxes where they were, the next cards of a row that runs on
-  // under the strip.)
+  // What comes in once the page has been looked at has it looked over in the frame it comes in, before Safari draws it,
+  // when it is still and the strip covers something of it that a look brings in: a place to press, a field, an icon in a
+  // bar that stays as the page scrolls, anything in one fixed on the screen. Inven's home drew its loading screen first
+  // and its menu of games 1.8 seconds later, its last column under the strip for a third of a second, until the look (his
+  // recording, 11-03: "인벤 오른쪽 위 딜레이"). Not for what is swiped out from under the strip: the empty tabs Google draws
+  // first, in the row its tabs slide in, took the one such look a second there was then, and the menu buttons of what
+  // came 0.2 seconds after them stood under the strip for half a second more. So too when a style that came late has
+  // colored a box that room made without it ends at the strip (see asIs).
+  // These looks, and finding out whether one is due, may take a tenth of the time, after 150 milliseconds of it at once:
+  // a page comes in parts (Google's bar, its line with the place, its results), but one that keeps putting boxes in, its
+  // ticker or its ads, isn't looked over in every frame. A look that leaves all it was for where that was counts for
+  // twice as much as the one before it: the next cards of a row that runs on under the strip.
+  const PLACED = `${CONTROL}, svg, img`;
   const cameIn = new Set();
-  let cameFrame = 0, cameLook = -Infinity, cameWait = 1000;
+  let cameFrame = false, cameSpent = 0, cameAt = 0, cameVain = 0;
   function lookAtNew(nodes) {
     for (const n of nodes) if (n.nodeType === Node.ELEMENT_NODE && !n.hasAttribute(MARK)) cameIn.add(n);
     if (cameFrame || !cameIn.size) return;
-    cameFrame = requestAnimationFrame(() => {
-      cameFrame = 0;
-      const came = [...cameIn];
+    cameFrame = true;
+    beforeDrawn(() => {
+      cameFrame = false;
+      const t0 = performance.now(), came = [...cameIn].filter((n) => n.isConnected && !cameIn.has(n.parentElement));  // (looked through with the box it came in)
       cameIn.clear();
-      if (!strip || !document.body || passing() || moving() || performance.now() - cameLook < cameWait) return;
-      const band = clearBand(), right = strip.side !== "left", left = strip.side !== "right", half = (band.hi - band.lo) / 2;
-      const shows = (q) => q.width >= 1 && q.height >= 1 && q.bottom > 0 && q.top < windowHeight();
-      const reaches = (q) => (right && q.right > band.hi + 1) || (left && q.left < band.lo - 1);
-      const found = [], queue = came.filter((e) => e.isConnected);
-      for (let i = 0; i < queue.length && i < 300 && found.length < 8; i++) {
-        const q = queue[i].getBoundingClientRect();
-        if (!shows(q) || !reaches(q)) continue;
-        if (q.width < half) found.push(queue[i]);
-        else for (const c of queue[i].children) if (!c.hasAttribute(MARK)) queue.push(c);
-      }
-      if (!found.length) return;
-      cameLook = performance.now();
-      refix(true);
-      const moved = found.some((e) => { const q = e.getBoundingClientRect(); return !e.isConnected || !shows(q) || !reaches(q); });
-      cameWait = moved ? 1000 : Math.min(cameWait * 2, 16000);
+      cameSpent = Math.max(0, cameSpent - (t0 - cameAt) / 10);
+      cameAt = t0;
+      if (!strip || !document.body || passing() || moving() || cameSpent > 150) return;
+      const band = clearBand(), { onScreen, hidden, covered } = reach(band, [0, windowHeight()]), half = (band.hi - band.lo) / 2;
+      const inBar = (e, how) => { for (let a = e; a && a !== document.body; a = up(a)) if (!pages.has(a) && getComputedStyle(a).position === how) return true; return false; };
+      const under = (e) => {
+        const q = e.getBoundingClientRect();
+        if (!e.isConnected || !onScreen(q) || !hidden(q.left, q.right) || (e.checkVisibility && !e.checkVisibility({ visibilityProperty: true }))) return false;
+        if (e.matches(FIELD) || (e.matches(CONTROL) && covered(q) && !inText(e))) return true;
+        // (A bar fixed on the screen is fitted whole, see clearBar; an icon goes as a button in one that sticks, see iconButtons.)
+        return q.width < half && (inBar(e, "fixed") || (e.matches("svg, img") && q.width <= ICON && q.height <= ICON && !e.closest(CONTROL) && inBar(e, "sticky")));
+      };
+      const swiped = (e) => { const c = carouselOf(e) || scrollerBeside(e) || rowScroller(e, band.lo, band.hi); return !!c && inSlides(e, c); };
+      const found = [];
+      for (const n of came) for (const e of [n, ...n.querySelectorAll(inBar(n, "fixed") ? "*" : PLACED)]) if (found.length < 40 && under(e) && !swiped(e)) found.push(e);
+      // (A row on the screen whose colors are no longer those its room was made for.)
+      const colored = (row, of, was) => was !== undefined && row.isConnected && onScreen(row.getBoundingClientRect()) && colorsIn(of, row) !== was;
+      const recolored = () => [...early].some(([row, was]) => colored(row, was.of, was.colors)) || movers.some((m) => colored(m.el, m.of, m.colors));
+      const due = found.length > 0 || recolored();
+      if (due) refix(true);
+      cameSpent += (performance.now() - t0) * (due ? 2 ** cameVain : 1);
+      if (due) cameVain = (found.length ? found.every(under) : recolored()) ? Math.min(cameVain + 1, 5) : 0;
     });
   }
 
@@ -5782,7 +6120,7 @@
   // over, it lays nothing else in the page out anew and the page isn't scrolled, so a finger or a glide goes on.
   const floats = new Set();
   const FLOAT_ROOT_LIMIT = 20;
-  let floatFrame = 0;
+  let floatFrame = false;
   function fitFloats(added, records = []) {
     // The immediate pass already considers only the first 20 distinct roots, added nodes first.
     // Stop before building an attribute-target list if the added nodes filled the batch.
@@ -5796,8 +6134,9 @@
       for (const rec of records) if (rec.type === "attributes" && queue(rec.target)) break;
     }
     if (floatFrame || !floats.size) return;
-    floatFrame = requestAnimationFrame(() => {
-      floatFrame = 0;
+    floatFrame = true;
+    beforeDrawn(() => {
+      floatFrame = false;
       const seen = [...floats];
       floats.clear();
       if (!strip || !document.body || passing()) return;
@@ -5874,11 +6213,13 @@
         fitLinesSoon([], records.filter((rec) => rec.type === "attributes").map((rec) => rec.target).concat(left));
       }
       if (!records.some((rec) => rec.type === "attributes")) return;
+      lookAtNew(records.filter((rec) => rec.type === "attributes" && /^(link|style)$/.test(rec.target.localName)).map((rec) => rec.target));  // (a sheet switched on, see asIs)
       repaintSoon();
       unbarSoon();
       if (!shown) shown = setTimeout(fitShown, 600);
     });
     changes.observe(document.documentElement || document, { childList: true, subtree: true, attributes: true, attributeOldValue: true });
+    document.addEventListener("load", (e) => { if (strip && e.target.localName === "link") { lookAtNew([e.target]); refixAllSoon(); } }, true);  // (a sheet that has come)
     // Laid out wider, the page is held in place from the first frame Safari draws it in: one held scrolled by the strip's
     // width (on the left, or beside another window) showed a frame unscrolled, its middle a strip's width off.
     new ResizeObserver(() => { if (strip) pin(); }).observe(document.documentElement);
@@ -5979,7 +6320,8 @@
     if (window.visualViewport) visualViewport.addEventListener("scroll", () => {
       if (strip && lined && !trip && performance.now() < lining && Math.abs(scrollX - lined.x) < 0.5) line(true);
     });
-    addEventListener("transitionend", (e) => { if (strip && e.target !== bar) repaintSoon(); }, { passive: true, capture: true });
+    for (const type of ["transitionstart", "animationstart"]) addEventListener(type, (e) => { if (strip && e.composedPath().some((n) => painting.has(n))) repaintSoon(100); }, { passive: true, capture: true });
+    for (const type of ["transitionend", "animationend"]) addEventListener(type, (e) => { if (strip && e.target !== bar) repaintSoon(); }, { passive: true, capture: true });
     // A popover the page shows (and a dialog, where the browser tells it beforehand) has ours go in after it in the frame
     // it is drawn in; one the browser tells of only once it shows, at once (see topEdge).
     const theirs = (e) => strip && e.target instanceof Element && !e.target.hasAttribute(MARK);
@@ -6217,7 +6559,7 @@
     addEventListener("click", () => { if (strip) { refixSoon(350); refixAllSoon(900); } }, true);
     document.addEventListener("DOMContentLoaded", () => { consider(); if (strip) settle(); });
     // (Room given for good as the page came is decided anew now that it has, and as its fonts come: see scanMovers.)
-    const come = () => { for (const row of early) anew.add(row); early.clear(); };
+    const come = () => { for (const row of early.keys()) anew.add(row); early.clear(); };
     addEventListener("load", () => { consider(); if (strip) { come(); settle(); } });
     // A page Safari loaded ahead while its address was typed, or kept from before, shows without loading again and may
     // have been laid out at another size: it is looked at again when it shows. Web fonts that arrive after the page was

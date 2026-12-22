@@ -18,7 +18,7 @@ function rig(side = "right") {
     getComputedStyle: (el) => ({ position: el.fixed ? "fixed" : "static" }),
     passing: () => false, clearBand: () => ({ lo: 0, hi: 400 }),
     clearBar: (el) => moved.push(el), thaw() {},
-    requestAnimationFrame: (fn) => frame.push(fn),
+    beforeDrawn: (fn) => frame.push(fn),
   };
   const fit = vm.runInNewContext(pass + "\nfitFloats", setup);
   const node = (descendants = [], options = {}) => ({
