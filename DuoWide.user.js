@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DuoWide
 // @namespace    https://github.com/hyungchulc/duowide
-// @version      2.0.25
+// @version      2.0.26
 // @description  Lets web pages use the whole iPhone Duo outer screen in Safari, under the side strip, and keeps what you tap clear of the strip.
 // @author       hyungchulc
 // @homepageURL  https://github.com/hyungchulc/duowide
@@ -45,6 +45,7 @@
   const RATIO = MARK + "-ratio";  // on <html> while widened: the whole screen over the part shown (see scriptWidth)
   const FRAME = MARK + "-frame";  // on <html> while widened beside another window, once its boxes hold the room (see frame)
   const HELD = MARK + "-held";  // on <html> while the page is held sideways: where (see PAGE_KEEP)
+  const ACROSS = MARK + "-across";  // on <html> while the page is wider than the screen, and not held: how wide the screen is (see PAGE_KEEP)
   const dbg = window.__duoWideDebug;  // tests: { strip: { side, gap, full } } stands in for the measured strip
   // DuoWide-WideText.user.js, while it is on in the Userscripts menu, asks for lines of words to run on under the strip
   // too (see fitLines). Userscripts runs it in this same content world, before or after this script.
@@ -1197,13 +1198,27 @@
   // it where it is held sideways: what they ask of it up and down, and of the boxes in it, is done as asked, at once or
   // gliding. Gliding, nothing has moved yet as the call returns: where the page and those boxes would go is seen by
   // sending them there at once, and they glide there from where they were, the page only up or down. Not while the
-  // page is wider than the screen, or zoomed into (see pin): the reader pans it then, and so may its scripts.
+  // page is wider than the screen, or zoomed into (see pin): the reader pans it then, and so may its scripts. Wider
+  // than the screen, a page goes as far across for a box brought into view as it would with all of the screen counted
+  // as shown: not at all for one that is all on the screen, half the strip's width less to center it, all of that less
+  // to have its end at the screen's. (A shop's description, unfolded with a table wider than the screen in it, was
+  // brought into view a moment later, and the page stayed 16 or 42 over.)
   const PAGE_KEEP = `(() => {
     const key = Symbol.for("duowide.keep");
     if (window[key]) return;
     window[key] = true;
     const W = window, E = Element.prototype, to = W.scrollTo, by = W.scrollBy, boxTo = E.scrollTo, intoView = E.scrollIntoView;
     const held = () => { const v = document.documentElement?.getAttribute("${HELD}"); return v == null ? null : +v; };
+    const whole = () => { const v = document.documentElement?.getAttribute("${ACROSS}"); return v == null || !W.visualViewport ? 0 : +v; };
+    // Where the page is to stand sideways, a box in it just brought into view from \`was\`.
+    const stand = (el, was, inline) => {
+      const x = held(), now = W.scrollX, all = whole(), less = all && all - W.visualViewport.width;
+      if (x !== null) return x;
+      if (less < 1 || Math.abs(now - was) < 0.5 || inline === "start") return now;
+      if (inline === "center" || inline === "end") return Math.max(0, now - (inline === "end" ? less : less / 2));
+      const r = el.getBoundingClientRect(), left = r.left + now - was;
+      return left > -0.5 && left + r.width < all + 0.5 ? was : now;
+    };
     const across = (own, isBy) => function (a, b) {
       const x = held();
       if (x === null) return own.apply(this, arguments);
@@ -1223,11 +1238,10 @@
       const x = this === document.scrollingElement ? held() : null;
       left.set.call(this, x === null ? v : x);
     } });
-    const after = (own) => function () {
-      const x = held();
-      if (x === null) return own.apply(this, arguments);
-      const was = W.scrollX, r = own.apply(this, arguments);
-      if (Math.abs(W.scrollX - was) > 0.5 && Math.abs(W.scrollX - x) > 0.5) by.call(W, { left: x - W.scrollX, top: 0, behavior: "instant" });
+    const after = (own) => function (a) {
+      if (held() === null && !whole()) return own.apply(this, arguments);
+      const was = W.scrollX, r = own.apply(this, arguments), x = Math.abs(W.scrollX - was) > 0.5 ? stand(this, was, a?.inline) : W.scrollX;
+      if (Math.abs(W.scrollX - x) > 0.5) by.call(W, { left: x - W.scrollX, top: 0, behavior: "instant" });
       return r;
     };
     if (E.scrollIntoViewIfNeeded) E.scrollIntoViewIfNeeded = after(E.scrollIntoViewIfNeeded);
@@ -1237,16 +1251,16 @@
     }
     const atOnce = after(intoView);
     E.scrollIntoView = function (a) {
-      const x = held(), o = a !== null && typeof a === "object" ? a : null;
+      const o = a !== null && typeof a === "object" ? a : null;
       const behavior = o && (o.behavior === "smooth" || o.behavior === "instant") ? o.behavior : "auto";
-      if (x === null || behavior === "instant" || (behavior === "auto" && getComputedStyle(document.documentElement).scrollBehavior !== "smooth")) return atOnce.apply(this, arguments);
-      const boxes = [], y = W.scrollY;
+      if ((held() === null && !whole()) || behavior === "instant" || (behavior === "auto" && getComputedStyle(document.documentElement).scrollBehavior !== "smooth")) return atOnce.apply(this, arguments);
+      const boxes = [], was = W.scrollX, y = W.scrollY;
       for (let n = this; (n = n.assignedSlot || n.parentElement || (n.parentNode instanceof ShadowRoot ? n.parentNode.host : null)); )
         if (n !== document.documentElement && n !== document.scrollingElement && (n.scrollWidth > n.clientWidth || n.scrollHeight > n.clientHeight)) boxes.push([n, n.scrollLeft, n.scrollTop]);
       intoView.call(this, o ? { block: o.block, inline: o.inline, behavior: "instant" } : { block: a === undefined || a === null || a ? "start" : "end", behavior: "instant" });
-      const there = W.scrollY, moved = [];
+      const there = W.scrollY, x = stand(this, was, o?.inline), moved = [];
       for (const [n, l, t] of boxes) if (n.scrollLeft !== l || n.scrollTop !== t) { moved.push([n, n.scrollLeft, n.scrollTop]); boxTo.call(n, { left: l, top: t, behavior: "instant" }); }
-      to.call(W, { left: x, top: y, behavior: "instant" });
+      to.call(W, { left: held() === null ? was : x, top: y, behavior: "instant" });
       for (const [n, l, t] of moved) boxTo.call(n, { left: l, top: t, behavior });
       to.call(W, { left: x, top: there, behavior });
     };
@@ -1272,12 +1286,16 @@
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", put, { once: true });
     else put();
   }
-  // Where the page is held sideways, on <html> for its own scrolls (see PAGE_KEEP); null: not held.
-  function heldAt(x) {
-    const root = document.documentElement, v = x === null ? null : String(x);
-    if (!root || root.getAttribute(HELD) === v) return;
-    if (v === null) root.removeAttribute(HELD);
-    else { root.setAttribute(HELD, v); keepInPage(); }
+  // Where the page is held sideways, on <html> for its own scrolls (see PAGE_KEEP); null: not held, and then how wide
+  // the screen is under a page wider than it.
+  function heldAt(x, whole = null) {
+    const root = document.documentElement;
+    if (!root) return;
+    for (const [name, v] of [[HELD, x], [ACROSS, whole]]) {
+      if (root.getAttribute(name) === (v === null ? null : String(v))) continue;
+      if (v === null) root.removeAttribute(name);
+      else { root.setAttribute(name, String(v)); keepInPage(); }
+    }
   }
 
   const metaWatch = new MutationObserver(() => consider());
@@ -1353,7 +1371,7 @@
       else if (performance.now() - wideAt >= 1000) { yielded = true; restore(); return; }
     }
     if (wide || zoomed()) {  // zoomed in: the reader is panning on purpose
-      heldAt(null);
+      heldAt(null, wide && !zoomed() && strip.side === "right" ? strip.full : null);
       unsetProps(root, ["touch-action", "overscroll-behavior-x"]);
       for (const el of holds) unsetProps(el, ["touch-action"]);
       holds.clear();
@@ -2025,6 +2043,8 @@
     anew.clear();
     shades.clear();
     shadeSizes.disconnect();
+    unshown = new WeakMap();
+    showing.disconnect();
     ends.clear();
     painting.clear();
     keepers.clear();
@@ -3882,6 +3902,7 @@
   let movers = [];          // { el, props }: what the script moved inside, and how (a row it gave room: the control that was for, its colors then, see asIs)
   let unseen = new Set();   // controls the last look found under the strip, hidden (see changes)
   const insets = new Map(); // block -> its text nodes, given room for good: lines on the left, words around a link, rows for a control
+  const lineRoom = new WeakMap(); // block of words in it -> the styles its room is made of
   const roomed = new Map(); // row -> what it was given: room for good for a control (see forGood)
   const early = new Map();  // of those, the rows given it while the page or its fonts were still coming (see scanMovers) -> what each was like then (see asIs)
   const anew = new Set();   // of those, the rows to decide anew at the next look, the page or its fonts having come since
@@ -4120,6 +4141,11 @@
         // A box off the screen, or clear of the strip with nothing sticking out of it, holds no words running under
         // the strip: the walk skips what is inside it, which on a long page is most of it.
         const r = rectOf(n);
+        // (Nor does one that isn't laid out, until it shows: see showing.)
+        if (n.firstChild && foldedAway(n, r)) {
+          if (!n.hasAttribute(MARK)) watchFor(n, (box) => !foldedAway(box));
+          return NodeFilter.FILTER_REJECT;
+        }
         if (r.width >= 1 && r.height >= 1 && (!onScreen(r) || (!hidden(r.left, r.right) && n.scrollWidth <= n.clientWidth + 1))) return NodeFilter.FILTER_REJECT;
         // So does one that cuts off what runs past its sides inside its borders, clear of the strip: the words further
         // along it (a row of cards to swipe, the next ones cut off at its end as at the window's edge in Safari's own
@@ -4649,10 +4675,15 @@
 
   // Something on screen to hold in place while text above it re-wraps. At the top of the page there is none: the page
   // stays at its top, where the reader starts (words fitted before they show would open it scrolled down).
-  function anchorNow() {
+  // Where some of what is on the screen is only now coming in or showing, something `drawn` before: the reader has seen
+  // that where it is.
+  function anchorNow(drawn = null) {
     if (scrollY < 1) return null;
-    const el = document.elementFromPoint(innerWidth / 2, windowHeight() / 3);
-    return el && el !== document.documentElement && el !== document.body ? { el, top: el.getBoundingClientRect().top } : null;
+    for (const at of drawn ? [1 / 3, 1 / 6, 1 / 12, 2 / 3] : [1 / 3]) {
+      const el = document.elementFromPoint(innerWidth / 2, windowHeight() * at);
+      if (el && el !== document.documentElement && el !== document.body && (!drawn || drawn(el))) return { el, top: el.getBoundingClientRect().top };
+    }
+    return null;
   }
   function keepAnchor(a) {
     if (!a || !a.el.isConnected) return;
@@ -4697,9 +4728,9 @@
   // a link of theirs that it covers, which come in for the link to be pressed.
   // Returns the blocks of words it found, on one line and on several, and how it gives one room. In a pass over part of
   // the page that does not show (see pastShown), only the blocks there, so that nothing that shows changes (see
-  // fitAhead).
-  function fitLines(band, usable, pass = null) {
-    const { lo, hi } = band, { right, both, onScreen, hidden, need, covered } = reach(band, pass ? pass.words : undefined);
+  // fitAhead). Otherwise what is on the screen stays where it is: `hold` says what of it (null: the page is not scrolled).
+  function fitLines(band, usable, pass = null, hold = pass ? null : () => anchorNow()) {
+    const { lo, hi } = band, { right, both, onScreen, hidden, need, covered, near } = reach(band, pass ? pass.words : undefined);
     const { single, multi, long } = lineBlocks(hidden, onScreen);
     const wide = right && wideText();
     let lasting = new Map([...multi, ...single]);
@@ -4734,8 +4765,16 @@
       const depth = (e) => { let d = 0; for (let p = e.parentElement; p; p = p.parentElement) d++; return d; };
       lasting = new Map([...lasting].sort((a, b) => depth(a[0]) - depth(b[0])));
     }
+    // (What is on its way is looked over once it is there.)
+    let way = null;
+    const there = (parts) => {
+      if (!way) way = onTheirWay();
+      const stands = !way.some((e) => parts.some((p) => e.contains(p)));
+      if (!stands) refixAllSoon();
+      return stands;
+    };
     const giveRoom = (block, nodes, link) => {
-      if (!usable(block) || (pass && !pass.clear(block.getBoundingClientRect()))) return;
+      if (!usable(block) || (pass && !pass.clear(block.getBoundingClientRect())) || !there(nodes)) return;
       const b = block.getBoundingClientRect(), was = textBox(nodes, block), held = heldText(block);
       const px = need(b);
       // Words held to a few lines end before the strip as a narrower box: a page places the "more" laid over their
@@ -4754,12 +4793,13 @@
         return;
       }
       insets.set(block, nodes);
+      lineRoom.set(block, Object.keys(room.props));
       shade(block, room.props, room.gap);
     };
     // (Not in a pass: below what shows, nothing that shows moves, and the page is not scrolled under a moving finger,
     // which would lose the finger its hold (WebKit clears it with any scroll a script asks for that lands), or a glide,
     // which would lose ground. Above it, the pass holds the page once, at its end, see moveAbove.)
-    let anchor = lasting.size && !pass ? anchorNow() : null;
+    let anchor = lasting.size && hold ? hold() : null;
     for (const [block, nodes] of lasting) giveRoom(block, nodes, wide);
     // Pictures in a column of words end where its words do. Its paragraphs given room, a picture between them ran on
     // under the strip, and the column had two right edges, the picture's frame and caption past the words (namu.wiki's
@@ -4775,11 +4815,27 @@
     if (!wide) for (const [column, rows] of columnsOf()) {
       for (const box of column.children) {
         if (insets.has(box) || framed(box)) continue;
-        const r = box.getBoundingClientRect();
+        const r = box.getBoundingClientRect(), beside = () => rows.some((q) => Math.abs(q.left - r.left) < 1 && Math.abs(q.right - r.right) < 1);
+        if (r.width >= 1 && near(r) && hidden(r.left, r.right) && picturesIn(box).some((p) => p.getBoundingClientRect().height < 2) && beside() && !pictured(box, r)) {
+          watchFor(box, () => pictured(box, box.getBoundingClientRect()));  // (still to come, see showing)
+          continue;
+        }
         if (!onScreen(r) || !hidden(r.left, r.right) || (pass && !pass.clear(r))) continue;
-        if (!rows.some((q) => Math.abs(q.left - r.left) < 1 && Math.abs(q.right - r.right) < 1) || !pictured(box, r) || !usable(box) || sideBySide(column)) continue;
-        if (!anchor && !pass) anchor = anchorNow();
-        if (narrowed(box, r, need(r))) insets.set(box, []);
+        if (!beside() || !pictured(box, r) || !usable(box) || sideBySide(column) || !there(picturesIn(box))) continue;
+        if (!anchor && hold) anchor = hold();
+        const given = blocksIn(box, insets).filter(([b, nodes]) => nodes.length && lineRoom.has(b)).map(([b]) => b);
+        let parts = partsOf(box, given).filter((part) => { const q = part.getBoundingClientRect(); return !insets.has(part) && hidden(q.left, q.right) && !(pass && !pass.clear(q)); });
+        const takes = (part, q = part.getBoundingClientRect()) => narrowed(part, q, need(q)), back = (part) => unsetProps(part, ["max-width", "margin-left"]);
+        if (!parts.length || !takes(box, r)) continue;
+        if (parts[0] !== box) {  // (it can come in: its parts do, or all of it where one of them can't by itself)
+          back(box);
+          const out = parts.findIndex((part) => !takes(part));
+          if (out >= 0) { parts.slice(0, out).forEach(back); if (!takes(box, r)) continue; parts = [box]; }
+        }
+        for (const part of parts) {
+          for (const b of given) if (part.contains(b)) { unsetProps(b, lineRoom.get(b)); unroom(b); }  // (clear of the strip with it: once, not twice)
+          insets.set(part, []);
+        }
       }
     }
     keepAnchor(anchor);
@@ -4841,7 +4897,23 @@
       seen.add(at);
       area += w * h;
     }
-    return area >= (r.width * r.height) / 2;
+    return area > 0 && area >= (r.width * r.height) / 2;
+  }
+  // What of a box of pictures comes in: all of it, or, where words in it have room of their own (`given`), each picture
+  // in what holds it without them. Those words are clear of the strip, and stay as they are: come in with the box as its
+  // pictures load, they moved over once more. (What has an edge of its own drawn around them comes in whole, and so do
+  // pictures side by side: Danawa's cards, two to a row, a title among them given room, had the picture on the right of
+  // each row narrower than the one beside it. So does a box whose picture can't come in by itself: Hankyoreh lays a
+  // photo and its caption out as a table, centered, which a narrower photo would only make narrower on both sides.)
+  function partsOf(box, given) {
+    const edge = (e) => { const cs = getComputedStyle(e); return cs.boxShadow !== "none" || ["Left", "Right"].some((s) => parseFloat(cs[`border${s}Width`]) && painted(cs[`border${s}Color`])); };
+    if (!given.length || edge(box)) return [box];
+    const parts = [...new Set(picturesIn(box).map((p) => {
+      let part = p;
+      for (let e = p; e !== box; e = e.parentElement) if (edge(e) || !given.some((b) => e.contains(b))) part = e;
+      return part;
+    }))];
+    return parts.some(sideBySide) ? [box] : parts;
   }
   // A box narrowed by `px` on the strip's side (beside another window, on each side it reaches into a strip), its other
   // side where it was: whether it took that, what it holds coming in with it and its pictures keeping their shape (those
@@ -5825,6 +5897,24 @@
     for (let e = el; e && e !== document.body; e = e.parentElement) if (!pages.has(e) && getComputedStyle(e).position === "fixed") return false;
     return !carouselOf(el) && !(el.checkVisibility && !el.checkVisibility({ visibilityProperty: true }));
   };
+  // A box on its way somewhere (a tab's page sliding in as it shows, a card drawn up to its size): where what it holds
+  // ends up can't be read until it is there, and room is for good. Not one that only rises or fades into place, or is
+  // off by less than what words keep from the strip; nor one put in its place by a shift of its own (left: 50%, and
+  // half of itself back), without which it would lie past the page's edge; nor what moves on and on, as a ticker does.
+  const offPlace = (e) => {
+    const r = e.getBoundingClientRect(), cs = getComputedStyle(e), w = e.offsetWidth || r.width, m = new DOMMatrixReadOnly(cs.transform);
+    const [part, px] = (cs.translate && lengthPercent(cs.translate.split(/\s+(?![^(]*\))/)[0])) || [0, 0], x = m.e + part * w + px;
+    return (Math.abs(x) > 12 && r.left - x > -1 && r.right - x < strip.full + 1) || Math.abs(m.a * (parseFloat(cs.scale) || 1) - 1) * w / 2 > 12;
+  };
+  function onTheirWay() {
+    return document.getAnimations().filter((a) => {
+      if (a.playState !== "running" || !a.effect || !a.effect.target || a.effect.pseudoElement) return false;
+      const t = a.effect.getComputedTiming();
+      return t.endTime - (t.localTime || 0) < 3000 && (offPlace(a.effect.target) || a.effect.getKeyframes().some((k) => Object.keys(k).some((p) => /width|left|right/i.test(p))));
+    }).map((a) => a.effect.target);
+  }
+  // Set aside in the frame it comes in or shows in, for the page to slide it into place from there.
+  const setAside = (n) => n.nodeType === Node.ELEMENT_NODE && [n, ...[...n.children].slice(0, 20)].some(offPlace);
   // A finger on the page, or the page still gliding.
   const moving = () => touching || performance.now() - lastScroll < 250;
   // A control the last look found hidden under the strip, shown again as the page changes, has the page looked over at
@@ -6010,7 +6100,9 @@
   // it isn't: it doesn't.
   let awaited = 0;  // how many of these are still to come, or came in this frame
   addEventListener("error", (e) => { if (awaited && /^ResizeObserver loop/.test(e.message)) { e.stopImmediatePropagation(); e.preventDefault(); } }, true);
+  let midFrame = false;  // in a frame laid out already, as what shows in it is fitted (see showing)
   function beforeDrawn(fn) {
+    if (midFrame) { fn(); return; }
     const run = (laidOut) => {
       cancelAnimationFrame(frame);
       laid.disconnect();
@@ -6022,6 +6114,50 @@
     awaited++;
     if (document.documentElement) laid.observe(document.documentElement);
   }
+
+  // What a page keeps folded away (the rest of a shop's description, under its button; the answer to a question; a
+  // tab's other pages) isn't laid out, so no look can fit it, and a picture still to come doesn't say yet whether it
+  // fills its box. Shown, they ran on under the strip until the next look, up to a second later, and then all of it
+  // moved over at once (his word, 12-24, of a shop's page as its description is unfolded: "왜 옆으로 옮겨지먀"). So the
+  // looks have those boxes watched, whichever way the page comes to show them (a class on them or on a box around them,
+  // `hidden`, a sheet's own rule), and what shows is fitted in the frame it shows in, laid out and not yet drawn, as
+  // what comes in is (see fitLinesSoon), when it runs on under the strip: pictures over it that end where its words do
+  // come in with it. While the page moves, only what shows, the page not scrolled.
+  let unshown = new WeakMap();  // box -> whether it shows by now what it is watched for
+  // Not laid out: taken out, in a closed <details>, or there with what it holds skipped (hidden="until-found").
+  function foldedAway(box, r = box.getBoundingClientRect()) {
+    const p = box.parentElement;
+    if (p && p.localName === "details" && !p.open && box.localName !== "summary") return true;
+    if ((r.width >= 1 || r.height >= 1) && !box.hasAttribute("hidden")) return false;
+    const cs = getComputedStyle(box);
+    return cs.display === "none" || cs.contentVisibility === "hidden";
+  }
+  const watchFor = (box, shows) => { if (!unshown.has(box)) { unshown.set(box, shows); showing.observe(box); } };
+  const showing = new ResizeObserver((entries) => {
+    const now = entries.map((e) => e.target).filter((box) => unshown.has(box) && unshown.get(box)(box));
+    for (const box of now) { unshown.delete(box); showing.unobserve(box); }
+    if (!now.length || !strip || !document.body || passing()) return;
+    awaited++;
+    requestAnimationFrame(() => { awaited--; });
+    midFrame = true;
+    try {
+      const off = new Set(now.filter(setAside)), way = onTheirWay();
+      frozen = new Map();
+      try {
+        if (strip.side === "both") { frameIn(now); edgesIn(now); }  // (into the middle first, as what comes in, see fitLinesSoon)
+        const band = clearBand(), { hidden, near } = reach(band);
+        const under = new Set(now.filter((box) => { const r = box.getBoundingClientRect(); return !off.has(box) && near(r) && hidden(r.left, r.right); }));
+        const inside = (el, boxes) => { for (let e = el; e; e = e.parentElement) if (boxes.has(e)) return true; return false; };
+        const news = new Set(now);
+        if (under.size && moving()) fitLines(band, (el) => inside(el, under) && wordsIn(el), null, null);
+        else if (under.size) fitLines(band, (el) => wordsIn(el) && !inside(el, off), null, () => anchorNow((el) => !inside(el, news)));
+      } finally { thaw(); }
+      if (changes) changes.takeRecords();  // its own restyling
+      const there = now.filter((box) => !off.has(box) && !way.some((e) => e.contains(box) || box.contains(e)));
+      if (there.length < now.length) refixAllSoon();  // (once they are there)
+      lookAtNew(there);
+    } finally { midFrame = false; }
+  });
 
   // Words that come in run under the strip until that look, and would be seen to re-wrap once it comes (an article
   // shown wide for a moment, then fitted): the lines among them that are read from line to line get their room in the
@@ -6059,9 +6195,14 @@
         const past = strip.side === "both" ? r.right > band.hi + 1 || r.left < band.lo - 1 : strip.side === "right" ? r.right > band.hi + 1 : r.left < band.lo - 1;
         return past && (below === null ? r.bottom > -windowHeight() && r.top < 2 * windowHeight() : r.bottom > below && r.top < 6 * windowHeight());
       };
-      if (!came.some(reaches)) return;
+      const under = came.filter(reaches), off = under.filter(setAside);
+      if (!under.length) return;
       frozen = new Map();
-      try { fitLines(band, wordsIn, below === null ? null : belowPass(below)); } finally { thaw(); }
+      const usable = (el) => wordsIn(el) && !off.some((n) => n.contains(el));
+      try {
+        if (below === null) fitLines(band, usable, null, () => anchorNow((el) => !came.some((n) => n.contains(el))));
+        else fitLines(band, usable, belowPass(below));
+      } finally { thaw(); }
       if (changes) changes.takeRecords();  // its own restyling
     });
   }
