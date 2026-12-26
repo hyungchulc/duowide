@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DuoWide
 // @namespace    https://github.com/hyungchulc/duowide
-// @version      2.0.26
+// @version      2.0.27
 // @description  Lets web pages use the whole iPhone Duo outer screen in Safari, under the side strip, and keeps what you tap clear of the strip.
 // @author       hyungchulc
 // @homepageURL  https://github.com/hyungchulc/duowide
@@ -1337,9 +1337,70 @@
   // Whether it is that wide is read afresh each time: a page may lay itself out wider once its scripts run, before the
   // next look (chatgpt.com puts its sidebar beside the page as it starts, scrolled past it, and held at the left edge
   // on an older answer, the sidebar slid open).
+  // One a little wider is panned only where there is something past that edge to see or touch (see pastEdge, asked once
+  // a look, and as the page's width or what shows on it changes). Wider by a third of the screen, it has a part of its
+  // own there, whatever of it shows yet.
   const HOLD = "pan-y pinch-zoom";
   const clips = (e) => !!e && /hidden|clip/.test(getComputedStyle(e).overflowX);
-  const widePage = () => document.documentElement.scrollWidth > strip.full + 8 && !clips(document.documentElement) && !clips(document.body);
+  const SLACK = 8;  // how far past the screen's edge the page, or a line of words, may run and still count as ending at it
+  let edgeSeen = { width: 0, look: NaN, more: false };
+  const widePage = () => {
+    const root = document.documentElement, width = root.scrollWidth, over = width - strip.full, flat = over <= SLACK || clips(root) || clips(document.body);
+    if (flat || over > strip.full / 3) { edgeSeen.width = 0; return !flat; }
+    if (width !== edgeSeen.width || lastFull !== edgeSeen.look) edgeSeen = { width, look: lastFull, more: pastEdge() };
+    return edgeSeen.more;
+  };
+  // Whether words end past the screen's edge, or a twentieth or more of a picture, a frame, a field or a control lies
+  // there. A page runs past it by its boxes alone as well: a row drawn out by its margins further than the box around
+  // it leaves room, a box as wide as the screen set in by its place, a menu or a hint kept hidden until it is asked
+  // for. In Safari's own layout such a page slides by that much, and widened by the strip's width on top, to show only
+  // blank at its end: on a news site whose article is drawn out by 10 at each side, past boxes that leave none, a finger
+  // going across slid the page by 94, and its search icon, given room for a page held in place, came to lie under the
+  // strip (his recording, 12-26: "이 사이트는 왜 옆으로 밀림?"). Held, such a page is pinched into as any other, and then
+  // pans to all of it. What a box around it cuts off is cut off there in Safari's own layout too, and what lies in a row
+  // comes in as the row is scrolled: those go by that box. (A page read right to left runs out past its left edge
+  // instead, and is panned as before.) `x` is how far the page, or a body that scrolls it, is slid.
+  function pastEdge(x = scrollX) {
+    const root = document.documentElement, body = document.body;
+    if (!body || [root, body].some((e) => getComputedStyle(e).direction === "rtl")) return true;
+    const edge = strip.full - x, words = document.createRange();
+    const TO_SEE = `img,svg,video,canvas,iframe,frame,embed,object,${CONTROL}`;
+    // (An icon may be a box's background, or a letter of a font of icons before or after its words; and a component whose
+    // inside is closed to us has something in it.)
+    const drawn = (el) => el.matches(TO_SEE) || getComputedStyle(el).backgroundImage.includes("url(") || (el.localName.includes("-") && !el.shadowRoot && !el.firstChild) ||
+      ["::before", "::after"].some((pe) => { const c = getComputedStyle(el, pe).content; return !/^(none|normal)$/.test(c) && /[^\s"']/.test(c); });
+    // Whether what ends at `right`, in the box `from` and placed as `pos`, ends there by itself: not cut off by a box
+    // around it (a component's own, for what the page puts in it), in none that scrolls sideways, and not fixed on the
+    // screen, which adds nothing to the page's width.
+    const ends = (from, pos, right) => {
+      for (let e = from; e && e !== root; e = e.assignedSlot || up(e)) {
+        const cs = getComputedStyle(e);
+        if (pos === "fixed" ? !holdsFixed(cs) : pos === "absolute" && cs.position === "static" && !holdsFixed(cs)) continue;
+        pos = cs.position;
+        if (e === body || cs.overflowX === "visible") continue;
+        if (sideways(e, cs) || right > e.getBoundingClientRect().right - (parseFloat(cs.borderRightWidth) || 0) + 0.5) return false;
+      }
+      return pos !== "fixed";
+    };
+    const look = (within) => {
+      for (const el of within.querySelectorAll("*")) {
+        if (el.shadowRoot && look(el.shadowRoot)) return true;
+        const r = el.getBoundingClientRect(), out = r.right - edge;
+        // (Words may run on out of a box that ends at the edge.)
+        if (out <= SLACK && !(r.width && el.scrollWidth > el.clientWidth && r.left + el.scrollWidth - edge > SLACK)) continue;
+        if (r.bottom + scrollY <= 0 || el.hasAttribute(MARK) || (el.checkVisibility && !el.checkVisibility({ visibilityProperty: true, opacityProperty: true }))) continue;
+        // (Not a picture or a frame of a point or two, kept to count readers by.)
+        if (out > Math.max(SLACK, r.width / 20) && r.width > 2 && r.height > 2 && drawn(el) && ends(el.assignedSlot || up(el), getComputedStyle(el).position, r.right)) return true;
+        for (const t of el.childNodes) {
+          if (t.nodeType !== Node.TEXT_NODE || !/\S/.test(t.data)) continue;
+          words.selectNodeContents(t);
+          for (const q of words.getClientRects()) if (q.width >= 1 && q.right - edge > SLACK && ends(el, "static", q.right)) return true;
+        }
+      }
+      return false;
+    };
+    return look(body);
+  }
   let wide = false, wideAt = 0, seenX = 0, focusedAt = -Infinity;  // (seenX: where the page last was sideways, see watch; focusedAt: see revealing)
   let wideSince = 0;  // since when the page has been that wide, free for a finger to pan (see leftEdge)
   const STILL = 120;  // (milliseconds since its last scroll that a page counts as moving: see pin)
@@ -1781,10 +1842,10 @@
   // and is a point or two wider than the screen held no touch anywhere: all of The Verge, on the phone (468 wide, by a
   // box out past its edge), every touch slid it sideways by the finger, and the page to its end, all 86 points of it
   // (his recordings, 11-04, the diagnostic read each touch as auto@body). Or a wee bit, by itself: no more than the page
-  // counts as wide by (see widePage).
+  // counts as wide by, or with nothing there to see (see widePage).
   const bodyPans = (cs) => {
-    const b = document.body, html = getComputedStyle(document.documentElement);
-    return sideways(b, cs) && b.scrollWidth > b.clientWidth + 8 && (html.overflowX !== "visible" || html.overflowY !== "visible");
+    const b = document.body, html = getComputedStyle(document.documentElement), over = b.scrollWidth - b.clientWidth;
+    return sideways(b, cs) && over > SLACK && (html.overflowX !== "visible" || html.overflowY !== "visible") && (over > strip.full / 3 || pastEdge(scrollX + b.scrollLeft));
   };
   // (Up to one fixed on the screen: what scrolls under it is the page.)
   const inSideways = (el) => {
@@ -2045,6 +2106,11 @@
     shadeSizes.disconnect();
     unshown = new WeakMap();
     showing.disconnect();
+    outs.clear();
+    outsRows = new Set();
+    outsSeen.clear();
+    outsWatched = new WeakSet();
+    outSizes.disconnect();
     ends.clear();
     painting.clear();
     keepers.clear();
@@ -2322,6 +2388,9 @@
         if (dbg && dbg.log) dbg.log.push([Math.round(lastFull), Math.round(lookMs)]);  // tests: when looks ran, how long
         lookedOver(scanY - 3 * windowHeight(), scrollY + 6 * windowHeight());
         moveAboveSoon();  // (once it stands still, see moveAbove)
+      } else if (edgeSeen.width) {  // (a menu past the screen's edge shown, or hidden again)
+        edgeSeen.width = 0;
+        pin();
       }
     } finally { thaw(); }
     if (changes) changes.takeRecords();  // its own restyling
@@ -3902,7 +3971,7 @@
   let movers = [];          // { el, props }: what the script moved inside, and how (a row it gave room: the control that was for, its colors then, see asIs)
   let unseen = new Set();   // controls the last look found under the strip, hidden (see changes)
   const insets = new Map(); // block -> its text nodes, given room for good: lines on the left, words around a link, rows for a control
-  const lineRoom = new WeakMap(); // block of words in it -> the styles its room is made of
+  const lineRoom = new WeakMap(); // block of words, box of pictures or player in it -> the styles its room is made of
   const roomed = new Map(); // row -> what it was given: room for good for a control (see forGood)
   const early = new Map();  // of those, the rows given it while the page or its fonts were still coming (see scanMovers) -> what each was like then (see asIs)
   const anew = new Set();   // of those, the rows to decide anew at the next look, the page or its fonts having come since
@@ -3948,6 +4017,30 @@
     if (changes) changes.takeRecords();  // its own
   });
   const ends = new Map();   // carousels given room at their far end -> { want: [[right?, px]] for where it lay, props }
+  // What hangs out of a box: something it holds, placed apart from the rest, that shows just below or above it (a list or
+  // a window opened out of a header's button). Null off the screen, where nothing tells what shows.
+  const hanging = (el, r = el.getBoundingClientRect()) => {
+    const root = el.getRootNode(), inside = el.getElementsByTagName("*");
+    // (What shows at a place takes long to tell on a big page: it is asked only where something in the box reaches.)
+    const reached = (y) => inside.length > 400 || [...inside].some((e) => { const q = e.ownerSVGElement ? r : e.getBoundingClientRect(); return q.top <= y && q.bottom >= y && q.width > 0; });
+    for (const y of [r.bottom + 24, r.top - 24]) {
+      if (y <= 0 || y >= windowHeight() || !reached(y)) continue;
+      for (let i = 1; i < 16; i += 2) {
+        const at = root.elementFromPoint(r.left + (r.width * i) / 16, y);
+        if (!at || !el.contains(at)) continue;
+        let out = at, apart = false;
+        for (let p = at; p && p !== el; p = p.parentElement) {
+          const q = p.getBoundingClientRect();
+          if (q.top <= y && q.bottom >= y) out = p;
+          apart = apart || /absolute|fixed/.test(getComputedStyle(p).position);
+        }
+        if (apart) return out;
+      }
+    }
+    return null;
+  };
+  const hung = new WeakSet();  // rows and groups that had something hanging out of them already as they were put in place
+  const opened = (el, r) => (hung.has(el) ? null : hanging(el, r));
   let scanY = 0;            // scrollY at the last look, which covered a few screens around it
   let scanTops = new WeakMap();  // the same for a box that scrolls a page of its own (see framesPage): its scrollTop
   let aheadY = 0;           // scrollY as lines were last fitted up to a few screens on, at a look or as it went (see fitAhead)
@@ -4835,6 +4928,7 @@
         for (const part of parts) {
           for (const b of given) if (part.contains(b)) { unsetProps(b, lineRoom.get(b)); unroom(b); }  // (clear of the strip with it: once, not twice)
           insets.set(part, []);
+          lineRoom.set(part, ["max-width", "margin-left"]);
         }
       }
     }
@@ -4975,10 +5069,25 @@
     // the end of the list, and slid in only once the page had stopped and the next look came (his recording, 12-09).
     // (They come to be as many as the page has been scrolled past: each is measured once and looked up in a set, not
     // searched for among all that stand.)
+    // And what a list or a window has been opened out of since it was put in place stays so while that is open, with
+    // what lies on a line with it. Google's home opens its apps, and the reader's account, in a frame hanging from its
+    // header: measured with the header's room taken back, the frame, reaching 3px into the header, had that room
+    // refused for moving a picture, and the window and the buttons over it went under the strip for a second; and the
+    // frame, under the strip there, was ended before it, so that it stood too far in, a part of it cut off, once the
+    // header had come in again (his recording, 12-26: "이거 왜이래").
+    const open = new Set();
     if (!ahead) {
-      const stands = (m) => { const r = m.el.getBoundingClientRect(); return (m.row && r.height > 160) || !near(r); };
-      const standing = movers.filter((m) => m.el.isConnected && stands(m)), stay = new Set(standing);
+      const lie = movers.filter((m) => m.el.isConnected).map((m) => [m, m.el.getBoundingClientRect()]);
+      const out = [];  // where what has something open out of it lies, and what that is
+      for (const [m, r] of lie) {
+        if (r.bottom > 0 && r.top < windowHeight()) m.out = opened(m.el, r);  // (off the screen, as it was last seen)
+        if (m.out) out.push([r, m.out]);
+      }
+      for (const [m, r] of lie) if (out.some(([b, box]) => r.bottom > b.top && r.top < b.bottom && !box.contains(m.el))) open.add(m.el);
+      const standing = lie.filter(([m, r]) => (m.row && r.height > 160) || !near(r) || open.has(m.el)).map(([m]) => m), stay = new Set(standing);
       for (const m of movers) if (!stay.has(m)) unsetProps(m.el, Object.keys(m.props));
+      // (The page may have written the style of one anew as it opened the list: it stands with ours all the same.)
+      for (const m of standing) if (open.has(m.el) && taken(m.el).length) { unsetProps(m.el, Object.keys(m.props)); putPad(m); }
       movers = standing;
     }
     // Room for good is one look's choice, kept: the control it brought in is no longer under the strip, so no later look
@@ -4995,7 +5104,7 @@
     if (!ahead) for (const row of roomed.keys()) {
       if (row.isConnected && near(row.getBoundingClientRect()) && (gotPicture(row) || (early.has(row) && changedSince(row, early.get(row))))) anew.add(row);
     }
-    const again = ahead ? [] : [...anew].filter((row) => roomed.has(row));
+    const again = ahead ? [] : [...anew].filter((row) => roomed.has(row) && !opened(row));
     const stood = again.length ? anchorNow() : null;
     for (const row of again) {
       if (row.isConnected) unsetProps(row, Object.keys(roomed.get(row)));
@@ -5003,7 +5112,7 @@
     }
     const had = new Set(roomed.keys());  // (what this look gives for good is not in it: see the end)
     if (!ahead) {
-      anew.clear();
+      for (const row of anew) if (!roomed.has(row)) anew.delete(row);  // (one with something open out of it waits for that to close)
       scanY = aheadY = scrollY;
       scanTops = new WeakMap();
       aheadTops = new WeakMap();
@@ -5098,8 +5207,12 @@
           if (w >= 120) { props["max-width"] = `${w}px`; setProp(box, "max-width", props["max-width"]); a = box.getBoundingClientRect(); }
         }
         // (It stays within where it was, only ending before the strip.)
-        if (R ? a.right <= hi + 0.5 && a.left >= r.left - 0.5 : a.left >= lo - 0.5 && Math.abs(a.right - r.right) < 1) { insets.set(box, []); trace(box, "player"); break; }
-        else {
+        if (R ? a.right <= hi + 0.5 && a.left >= r.left - 0.5 : a.left >= lo - 0.5 && Math.abs(a.right - r.right) < 1) {
+          insets.set(box, []);
+          if (!held) lineRoom.set(box, Object.keys(props));
+          trace(box, "player");
+          break;
+        } else {
           unsetProps(box, Object.keys(props));
           if (held) unsetProps(held, ["margin-left"]);
           trace(box, "player", "would not narrow");
@@ -5287,7 +5400,7 @@
     // The nearest row that can make room does, if that moves the thing in and leaves the row's own box as it was (no
     // extra line, no growing past its edge), its running text as it was, and nothing in it squeezed on top of anything
     // else (words of a tab bar running into each other).
-    const pads = [], padded = new Set(), lossy = new Map();  // lossy: a control -> room that would hide some of its row
+    const pads = [], padded = new Set(open), lossy = new Map();  // lossy: a control -> room that would hide some of its row
     const cutting = new Map();  // a control -> room that would only end some of its row's colors before the strip
     for (const el of items) {
       if (!stillStuck(el)) continue;  // a row made room for it already
@@ -5503,7 +5616,7 @@
     // A group may only land where it covers nothing it did not cover before: no title under an icon, no tab on top of
     // the next tab, no card of a carousel on top of the one beside it. Where it would, the row around it may slide
     // over whole instead; otherwise it keeps its place. Each one is checked with those before it in place.
-    const shifts = [], tried = new Set();
+    const shifts = [], tried = new Set(open);
     const shiftOf = (g, cs, dx) => {
       // One the page moves itself by its translate (a sheet's close button eased in, at 0px once in), placed apart
       // from the rest, moves by whichever of its margins moves it, which leaves that alone (see nudge). Null if neither.
@@ -5864,11 +5977,225 @@
       putPad(m);
       movers.push({ el: m.el, props: m.props, row: rows.includes(m) && !m.by, of: m.of });
     }
+    // What lies in a group, or is laid apart in a row and hangs out of it, comes in with it as that is put in place. Its
+    // words, pictures and player were measured before that, and given room of their own where they lay under the strip:
+    // those that are clear of it without that now give it back, or they would stand a strip's width too far in.
+    const justPlaced = new Set([...[...rows, ...shifts].map((m) => m.el), ...[...roomed.keys()].filter((row) => !had.has(row))]);
+    held = justPlaced.size ? anchorNow() : null;
+    grew = false;
+    for (const el of justPlaced) for (const [box] of blocksIn(el, insets)) {
+      if (box === el || !lineRoom.has(box)) continue;
+      let along = shifts.some((m) => m.el === el);
+      for (let p = box; p !== el && !along; p = p.parentElement) along = /absolute|fixed/.test(getComputedStyle(p).position);
+      const r = box.getBoundingClientRect(), names = lineRoom.get(box);
+      if (!along || hidden(r.left, r.right)) continue;
+      const room = names.map((p) => [p, box.style.getPropertyValue(p), box.style.getPropertyPriority(p)]);
+      unsetProps(box, names);
+      const q = box.getBoundingClientRect(), back = !hidden(q.left, q.right);
+      trace(box, "room for good", box, back ? "given back: it came in with a box around it" : "kept: it came in with a box around it, not enough");
+      if (back) { unroom(box); grew = true; }
+      else for (const [p, v, mark] of room) setProp(box, p, v, mark);
+    }
+    if (!ahead && grew) keepAnchor(held);
+    for (const el of justPlaced) {
+      if (hanging(el)) hung.add(el);
+      else hung.delete(el);
+    }
+    // What opens out of those rows and groups, or out of a bar ended at the strip (see fitOuts).
+    if (!ahead && !both) {
+      const found = new Set(), walked = new Set();
+      for (const box of outs.keys()) if (box.isConnected) found.add(box); else outs.delete(box);
+      outsRows = new Set([...movers.map((m) => m.el), ...roomed.keys(), ...[...bars].filter((b) => !pages.has(b))].filter((row) => row.isConnected && fixed.has(row) && near(row.getBoundingClientRect())));
+      for (const row of outsRows) for (const box of apartIn(row, walked)) found.add(box);
+      outsSeen.clear();
+      fitOuts(watchOuts(found), true);
+    }
     // (What each is like with all of the look's changes in place, see asIs. A pass leaves what the look before it noted.)
     for (const [row, was] of early) if (was.colors === undefined) early.set(row, asIs(row, was.of));
     for (const m of movers) if (!ahead || m.colors === undefined) m.colors = m.row && m.of && coming() ? colorsIn(m.of, m.el) : undefined;
     part("placed");
     if (parts) dbg.parts.push([Math.round(scrollY), ahead ? "pass" : "look", items.length, parts.ms]);
+  }
+
+  // ---------- what opens out of a row ----------
+
+  // A list or a window opened out of a row that has room, or of a group that went over, is laid against the end of it
+  // or of a button in it, and goes over with it. One nearly as wide as the screen then ran past the screen's other end.
+  // Google's home opens the reader's account in a window 424 wide, or as wide as the screen less 8 where that is less.
+  // Safari counts the part shown there (382), and the window opened 374 wide, all of it beside the strip; then a look
+  // had it count the whole screen, as the page's other sizes do (see wholeScreen), and it stood 424 wide, its left end
+  // and the reader's picture on it 46 past the screen's edge (his recording, 12-26: "저 프로필은 문제있음"). So what our
+  // room sent past that edge is laid out in the part shown, as what is on a bar ended at the strip is (see clearBar):
+  // its own limits count that part, as Safari has them. One that has none, or isn't in by them, goes back toward the
+  // strip where there is room for all of it, or is no wider than what shows. What the page laid past the edge itself
+  // stays there, and so does one whose words or pictures would stick out of it, as it stands in Safari without us. All
+  // of this as a look ends, for one that doesn't show yet too, and in the frame such a box comes in, shows, moves or
+  // grows in.
+  const outs = new Map();           // box -> { of, props }: what of ours was on the boxes around it then, and what it was given
+  let outsRows = new Set();         // the rows, groups and bars the last look went through for them
+  const outsSeen = new Set();       // the boxes found there, and since
+  const outsFolded = new WeakSet(); // of those, the ones not laid out yet: what is laid apart in them is found as they show
+  let outsWatched = new WeakSet();  // the boxes whose size is watched
+  const pagesOwn = new WeakMap();   // box -> where it lay, past the edge without us as well
+  const outsTried = new WeakMap();  // box -> when it was lately seen to outside a look
+  const oursAround = (el) => { const out = []; for (let a = up(el); a && a !== document.body; a = up(a)) if (fixed.has(a)) out.push(a); return out; };
+  // What is laid apart in a box, or is that box (one still narrow may grow: a search field, as it is tapped); and what
+  // isn't laid out yet, whole, not gone through (a page's menus, a thousand links folded away in its header). (Not a
+  // picture: held narrower it would only be squeezed.)
+  const isApart = (e) => getComputedStyle(e).position === "absolute" && !e.matches("img, picture, video, canvas");
+  function apartIn(el, walked = new Set()) {
+    const out = [], most = walked.size + 3000;
+    const walk = (e) => {
+      if (e.offsetWidth === undefined || walked.has(e) || walked.size > most) return;  // (a drawing has none)
+      walked.add(e);
+      if (!e.offsetWidth && !e.getClientRects().length && getComputedStyle(e).display !== "contents") { outsFolded.add(e); out.push(e); return; }
+      if (isApart(e)) out.push(e);
+      for (const root of e.shadowRoot ? [e.shadowRoot, e] : [e]) for (let c = root.firstElementChild; c; c = c.nextElementSibling) walk(c);
+    };
+    walk(el);
+    return out;
+  }
+  // Where a box would lie without what of ours is on these boxes around it.
+  function withoutOurs(around, box) {
+    const was = around.map((a) => [a, Object.entries(fixed.get(a)).map(([p, [value, priority]]) => [p, value, priority, a.style.getPropertyValue(p), a.style.getPropertyPriority(p)])]);
+    const put = (a, p, value, priority) => { if (value) a.style.setProperty(p, value, priority); else a.style.removeProperty(p); };
+    for (const [a, list] of was) { freeze(a); for (const [p, value, priority] of list) put(a, p, value, priority); }
+    const r = box.getBoundingClientRect();
+    for (const [a, list] of was) for (const [p, , , value, priority] of list) put(a, p, value, priority);
+    return r;
+  }
+  function fitOuts(boxes, look = false) {
+    const { lo, hi } = clearBand(), right = strip.side === "right", wide = hi - lo, seen = new Set();
+    // How far one runs past the screen's other end, and how far it ends from the strip.
+    const past = (r) => (right ? lo - r.left : r.right - hi), free = (r) => (right ? hi - r.right : r.left - lo);
+    const see = (box) => {
+      if (seen.has(box)) return;
+      seen.add(box);
+      const was = outs.get(box);
+      let r = box.getBoundingClientRect();
+      if (!was && (r.width <= third() || past(r) <= 0.5)) return;  // (as wide as a list or a window)
+      const around = oursAround(box), of = around.map((a) => Object.entries(fixed.get(a)).map(([p, [, , ours]]) => p + ours).join()).join();
+      if (was) {
+        if (around.length && was.of === of && past(r) <= 0.5) return;  // (in, and nothing around it changed)
+        outs.delete(box);
+        quiet(box, () => unsetProps(box, was.props));
+        r = box.getBoundingClientRect();
+      }
+      // (One that reaches under the strip as well lies across the page, a color behind it.)
+      if (!around.length || r.width <= third() || past(r) <= 0.5 || free(r) < -0.5) return;
+      // What is laid apart in a window comes in with it, the window first, or stays with it.
+      const outer = [];
+      for (let a = up(box); a !== around[around.length - 1]; a = up(a)) if (a.offsetWidth > third() && isApart(a)) outer.unshift(a);
+      if (outer.length) {
+        watchOuts(outer);
+        for (const o of outer) see(o);
+        r = box.getBoundingClientRect();
+        if (past(r) <= 0.5 || outer.some((o) => past(o.getBoundingClientRect()) > 0.5)) return;
+      }
+      const at = [Math.round(r.left), Math.round(r.right), of].join();
+      if (pagesOwn.get(box) === at) return;
+      // (One the page moves in every frame, or takes ours off again each time, is the page's until the next look.)
+      if (!look) {
+        const now = performance.now(), lately = (outsTried.get(box) || []).filter((t) => now - t < 1000);
+        if (lately.length >= 5) return;
+        outsTried.set(box, [...lately, now]);
+      }
+      if (carouselOf(box)) return;
+      const kept = -past(withoutOurs(around, box));  // (what the page has it keep from that end)
+      if (kept < -0.5) { pagesOwn.set(box, at); return; }
+      const props = quiet(box, (cs) => hold(box, r, cs, kept));
+      if (props) outs.set(box, { of, props });
+    };
+    // (A window that rolls open as it is brought in goes on doing so: only a transition of what is set here is held.)
+    const quiet = (box, fn) => {
+      const cs = getComputedStyle(box), was = frozen;
+      if (!/all|width|translate|margin/.test(cs.transitionProperty) || !/[1-9]/.test(cs.transitionDuration)) frozen = null;
+      try { return fn(cs); } finally { frozen = was; }
+    };
+    // What brings one in, tried in turn: what it was given, or null.
+    const hold = (box, r, cs, kept) => {
+      const had = new Set(Object.keys(fixed.get(box) || {})), sticksOut = () => box.scrollWidth - box.clientWidth, stuck = sticksOut();
+      const given = () => Object.keys(fixed.get(box) || {}).filter((p) => !had.has(p));
+      const put = (p, value) => { if (!had.has(p)) setProp(box, p, value); return box.getBoundingClientRect(); };
+      let a = put("--duowide-vw", `${wide / 100}px`), coming = false;
+      if (a.width > r.width - 0.5) { unsetProps(box, given()); a = r; }
+      if (past(a) > 0.5) {
+        const keep = Math.max(0, Math.min(8, a.width > wide ? free(a) : Math.min(kept, (wide - a.width) / 2)));
+        if (a.width > wide) a = put("max-width", `${wide - 2 * keep - besides(cs)}px`);
+        if (a.width > wide + 0.5) a = put("min-width", "0px");
+        coming = onTheirWay().some((e) => e.contains(box));  // (where it ends up can't be read until it is there)
+        if (past(a) > 0.5 && !coming && !had.has("translate")) {
+          nudge(box, right ? lo + keep - a.left : hi - keep - a.right);
+          a = box.getBoundingClientRect();
+        }
+      }
+      const props = past(a) <= 0.5 && free(a) >= -0.5 && sticksOut() <= stuck + 1 ? given() : null;
+      if (!props) unsetProps(box, given());
+      if (!props && coming) refixAllSoon();
+      if (dbg && dbg.trace) dbg.trace.push([box, "opened out", props ? "in: " + props.join(" ") : coming ? "on its way" : "would not come in"]);
+      return props;
+    };
+    for (const box of boxes) see(box);
+  }
+  function watchOuts(boxes) {
+    for (const box of boxes) {
+      outsSeen.add(box);
+      if (!outsWatched.has(box)) { outsWatched.add(box); outSizes.observe(box); }
+    }
+    return boxes;
+  }
+  // What is to be seen to in a box found: itself, laid apart; or, folded away until now, what is laid apart in it.
+  const outsOf = (box) => {
+    if (!outsFolded.has(box)) return isApart(box) ? [box] : [];
+    if (!box.getClientRects().length) return [];
+    outsFolded.delete(box);
+    return apartIn(box);
+  };
+  // Outside a look, in the frame at hand. (Its sizes in vw count the whole screen from the first frame on, as they
+  // would from the next look on.)
+  function fitOutsNow(boxes) {
+    if (!boxes.length || !strip || strip.side === "both" || !document.body || passing()) return;
+    frozen = new Map();
+    try {
+      for (const box of boxes) wholeWidth(box.style);
+      fitOuts(watchOuts(boxes));
+    } finally { thaw(); }
+    if (changes) changes.takeRecords();  // its own restyling
+  }
+  const outSizes = new ResizeObserver((entries) => {
+    awaited++;
+    requestAnimationFrame(() => { awaited--; });
+    fitOutsNow([...new Set(entries.flatMap(({ target }) => (target.isConnected ? outsOf(target) : [])))]);
+  });
+  // What comes into a box with ours on it, or on one around it; and what was found, as the page changes anything on it
+  // or on a box around it (a menu kept past the page's edge, or folded away in a box of no size, until a class opens it).
+  const outsNew = new Set(), outsAnew = new Set();
+  let outsFrame = false;
+  function newOuts(records) {
+    if (strip.side === "both") return;
+    const rows = [...outsRows];
+    let last = null, inOurs = false;
+    for (const rec of records) {
+      const t = rec.target;
+      if (rec.type === "attributes") {
+        if (outsSeen.size && !outsAnew.has(t) && rows.some((row) => row.contains(t) || t.contains(row))) outsAnew.add(t);
+        continue;
+      }
+      if (!rec.addedNodes.length) continue;
+      if (t !== last) { last = t; inOurs = fixed.has(t) || oursAround(t).length > 0; }
+      if (inOurs) for (const n of rec.addedNodes) if (n.nodeType === Node.ELEMENT_NODE && !n.hasAttribute(MARK)) { outsNew.add(n); outsRows.add(t); }
+    }
+    if (outsFrame || !(outsNew.size + outsAnew.size)) return;
+    outsFrame = true;
+    beforeDrawn(() => {
+      outsFrame = false;
+      const came = [...outsNew].filter((n) => n.isConnected), anew = [...outsAnew], walked = new Set();
+      outsNew.clear();
+      outsAnew.clear();
+      if (!strip || strip.side === "both" || !document.body || passing()) return;
+      const found = anew.length ? [...outsSeen].filter((box) => anew.some((t) => t.contains(box))) : [];
+      fitOutsNow([...new Set([...came.flatMap((n) => apartIn(n, walked)), ...found.flatMap(outsOf)])]);
+    });
   }
 
   // ---------- watching ----------
@@ -6347,6 +6674,7 @@
       fitFloats(added, records);
       if (added.some((n) => n.nodeType === Node.ELEMENT_NODE)) { lookAtNew(added); refixAllSoon(); }
       if (added.length) fitLinesSoon(added);
+      newOuts(records);
       // (A box shown or restyled, see frameIn; and one keeping the room for what is taken out of it, see freed.)
       if (strip.side === "both") {
         const keeperOf = (e) => { while (e && !keepers.has(e)) e = e.parentElement; return e; };

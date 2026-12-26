@@ -108,12 +108,13 @@ test("with no blocks given room yet, a row is not gone through at all", () => {
 });
 
 // The start of a look: what was put in place stays where the look does not reach, and the rest is taken back.
-const takeBack = between("    if (!ahead) {\n      const stands", "      movers = standing;\n    }\n");
-function look(movers, near) {
-  const undone = [];
-  const world = { ahead: false, movers, near, unsetProps: (el, props) => undone.push([el, props]) };
+const takeBack = between("    if (!ahead) {\n      const lie", "      movers = standing;\n    }\n");
+// (`hangs` tells what hangs out of a box on the screen, opened since it was put in place.)
+function look(movers, near, hangs = () => null, taken = () => []) {
+  const undone = [], put = [], open = new Set();
+  const world = { ahead: false, movers, near, open, windowHeight: () => 300, opened: hangs, taken, putPad: (m) => put.push(m.el), unsetProps: (el, props) => undone.push([el, props]) };
   vm.runInNewContext(takeBack + "\nresult = movers;", world);
-  return { standing: world.result, undone };
+  return { standing: world.result, undone, open: [...open], put };
 }
 
 test("what stands past the look's reach stays, the rest is taken back once each, in order", () => {
@@ -136,4 +137,22 @@ test("what stands past the look's reach stays, the rest is taken back once each,
     same(undone.map(([, props]) => props.join()), back.map(() => "padding"));
     assert.equal(asked.rects, movers.filter((m) => m.el.isConnected).length, "each one in the page is measured once");
   }
+});
+
+test("what something is open out of stays, with what lies on a line with it, but not what that holds", () => {
+  const box = (top, parent) => { const b = new Box(parent); b.rect = { top, bottom: top + 40, height: 40 }; return b; };
+  const mover = (el) => ({ el, props: { padding: "1px" }, row: true });
+  const header = box(0), list = box(20, header), inList = box(30, list), beside = box(10), below = box(80);
+  const movers = [header, inList, beside, below].map(mover), near = () => true, hangs = (el) => (el === header ? list : null);
+  const first = look(movers, near, hangs);
+  same(first.standing.map((m) => m.el), [header, beside]);
+  same(first.open, [header, beside]);
+  same(first.undone.map(([el]) => el), [inList, below]);
+  // Scrolled off the screen it is as it was last seen; back on it with nothing open any more, it goes as the rest do.
+  header.rect = { top: -90, bottom: -50, height: 40 };
+  same(look([movers[0]], near, () => null).standing.map((m) => m.el), [header]);
+  header.rect = { top: 0, bottom: 40, height: 40 };
+  same(look([movers[0]], near, () => null).standing, []);
+  // The page has written its style anew: it stands with ours all the same.
+  same(look([movers[0]], near, hangs, () => ["padding"]).put, [header]);
 });
