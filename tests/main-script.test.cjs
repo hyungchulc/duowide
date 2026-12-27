@@ -44,6 +44,7 @@ class Style {
     PARTS.forEach((p, i) => this.set.set(p, [parts[i], priority]));
   }
   removeProperty(name) { for (const p of name === "transition" ? PARTS : [name]) this.set.delete(p); }
+  [Symbol.iterator]() { return this.set.keys(); }
   get text() { return [...this.set].map(([name, [value, priority]]) => `${name}: ${value}${priority ? " !" + priority : ""}`).join("; "); }
 }
 
@@ -59,11 +60,13 @@ test("a rule's declarations are read past a string that ends in a backslash", ()
 });
 
 // What the script keeps of a bar it fits, and takes back: setProp, taken, unsetProps and wiped as they are in the
-// script, with a look that fits a bar the way clearBar opens and the taking back that unfix does.
+// script, with a look that fits a bar the way clearBar opens and the taking back that unfix does. Looks are a frame
+// apart unless `wait` says otherwise.
 function barKeeper() {
   return vm.runInNewContext(`
-    const fixed = new Map(), freeze = () => {};
-    let journal = null;
+    const fixed = new Map(), held = new Map(), freeze = () => {}, writing = null, touching = false;
+    let journal = null, now = 0;
+    const performance = { now: () => now };
     ${statement("const SIDES =")}
     ${fn("setProp")}
     ${statement("const styleOf =")}
@@ -72,13 +75,19 @@ function barKeeper() {
     ${fn("unsetProps")}
     ${statement("const BAR_PROPS =")}
     ${statement("const wipes =")}
+    ${statement("const endedAt =")}
+    ${fn("theirStyle")}
     ${fn("wiped")}
     ({
       setProp,
       wiped,
       unsetProps,
+      wait(ms) { now += ms; },
+      ended(box) { if (!endedAt.has(box)) endedAt.set(box, now); },
       look(box, shadow) {
+        now += 16;
         if (wiped(box)) return "left alone";
+        if (!endedAt.has(box)) endedAt.set(box, now);
         unsetProps(box, BAR_PROPS);
         setProp(box, "width", "382px");
         setProp(box, "min-width", "0px");
@@ -126,6 +135,7 @@ test("a page that writes a fitted bar's width over twice is left at that width",
   const keeper = barKeeper(), bar = { style: new Style() };
   const pass = () => {
     if (keeper.wiped(bar)) return "left alone";
+    keeper.ended(bar);
     keeper.unsetProps(bar, ["width", "min-width", "box-shadow"]);
     keeper.setProp(bar, "width", "382px");
     keeper.setProp(bar, "min-width", "0px");
@@ -154,6 +164,29 @@ test("a bar whose whole style the page writes anew twice is left alone, with the
   assert.deepEqual(looks, ["fitted", "fitted", "left alone", "left alone"]);
   keeper.letGo();
   assert.equal(bar.style.text, "top: 0px; width: 100%");
+});
+
+test("a bar left alone is fitted again once the page gives it another style", () => {
+  const keeper = barKeeper(), bar = { style: new Style() };
+  for (let i = 0; i < 3; i++) { keeper.look(bar, "84px 0 0 0 white"); bar.style = new Style({ top: "0px", width: "100%" }); }
+  assert.equal(keeper.look(bar, "84px 0 0 0 white"), "left alone");
+  bar.style = new Style({ top: "0px", width: "100%", height: "300px" });
+  assert.equal(keeper.look(bar, "84px 0 0 0 white"), "fitted");
+});
+
+test("a bar whose whole style the page writes anew each time it opens it, or a finger moves it, stays fitted", () => {
+  const opened = barKeeper(), menu = { style: new Style() };
+  for (let i = 0; i < 5; i++) {
+    menu.style = new Style({ top: "0px", width: "100%" });
+    assert.equal(opened.look(menu, "84px 0 0 0 white"), "fitted");
+    opened.wait(700);
+    assert.equal(opened.look(menu, "84px 0 0 0 white"), "fitted");  // (a look meanwhile, nothing written since)
+  }
+  const dragged = barKeeper(), sheet = { style: new Style() };
+  for (let i = 0; i < 9; i++) {
+    sheet.style = new Style({ width: "100%", transform: `translateY(${i * 9}px)` });
+    assert.equal(dragged.look(sheet, "84px 0 0 0 white"), "fitted");
+  }
 });
 
 test("a box keeps the transition its style held once a look is over", () => {
@@ -230,7 +263,7 @@ test("a painted wrapper with no box, or one the control does not sit in, is not 
 
 test("a field narrowed with the important mark is put back with that mark", () => {
   const keeper = vm.runInNewContext(`
-    const fixed = new Map(), freeze = () => {};
+    const fixed = new Map(), freeze = () => {}, writing = null;
     let journal = null;
     ${statement("const SIDES =")}
     ${fn("setProp")}

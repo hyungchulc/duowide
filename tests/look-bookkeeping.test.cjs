@@ -42,6 +42,7 @@ class Box {
     return out;
   }
   getBoundingClientRect() { asked.rects++; return this.rect; }
+  getClientRects() { return this.folded ? [] : [this.rect]; }
 }
 // A tree of `n` boxes under one root, each under a box made before it, picked by `rand`.
 function tree(n, rand) {
@@ -109,12 +110,15 @@ test("with no blocks given room yet, a row is not gone through at all", () => {
 
 // The start of a look: what was put in place stays where the look does not reach, and the rest is taken back.
 const takeBack = between("    if (!ahead) {\n      const lie", "      movers = standing;\n    }\n");
-// (`hangs` tells what hangs out of a box on the screen, opened since it was put in place.)
-function look(movers, near, hangs = () => null, taken = () => []) {
-  const undone = [], put = [], open = new Set();
-  const world = { ahead: false, movers, near, open, windowHeight: () => 300, opened: hangs, taken, putPad: (m) => put.push(m.el), unsetProps: (el, props) => undone.push([el, props]) };
+// (`hangs` tells what hangs out of a box on the screen, opened since it was put in place; `right` picks those that need
+// not be decided anew; `held` is whether the page holds its <body> fixed; `over` lies on a page gone over for its menu.)
+function look(movers, near, hangs = () => null, taken = () => [], { right = () => [], held = false, over = [] } = {}) {
+  const undone = [], put = [], open = new Set(), stays = new Set(), asks = [];
+  const world = { ahead: false, movers, near, open, stays, kept: [], boxes: new Set(), band: {}, min: 0, max: 466, windowHeight: () => 300, opened: hangs, taken, bodyFixed: () => held, stuckNow: () => [],
+    goneBy: over, goesAlong: (el, gone) => gone.includes(el),
+    stillRight: (list) => { asks.push(...list.map((m) => m.el)); return right(list); }, putPad: (m) => put.push(m.el), unsetProps: (el, props) => undone.push([el, props]) };
   vm.runInNewContext(takeBack + "\nresult = movers;", world);
-  return { standing: world.result, undone, open: [...open], put };
+  return { standing: world.result, undone, open: [...open], put, kept: world.kept, stays: [...stays], asks };
 }
 
 test("what stands past the look's reach stays, the rest is taken back once each, in order", () => {
@@ -155,4 +159,30 @@ test("what something is open out of stays, with what lies on a line with it, but
   same(look([movers[0]], near, () => null).standing, []);
   // The page has written its style anew: it stands with ours all the same.
   same(look([movers[0]], near, hangs, () => ["padding"]).put, [header]);
+});
+
+test("what is still right is neither taken back nor handed on as standing: the look enters it as its own", () => {
+  const box = (top) => { const b = new Box(); b.rect = { top, bottom: top + 40, height: 40 }; return b; };
+  const movers = [box(0), box(60), box(9000)].map((el) => ({ el, props: { padding: "1px" }, row: true }));
+  const near = (r) => r.top < 500, got = look(movers, near, undefined, undefined, { right: (list) => list.filter((m) => m === movers[0]) });
+  same(got.asks, [movers[0].el, movers[1].el]);  // (one past the look's reach stands as it is)
+  same(got.standing, [movers[2]]);
+  same(got.kept, [movers[0]]);
+  same(got.stays, [movers[0].el]);
+  same(got.undone.map(([el]) => el), [movers[1].el]);
+});
+
+test("what the page has folded away or slid off to a side, or holds still under something opened over it, stands as it was", () => {
+  const box = (top) => { const b = new Box(); b.rect = { top, bottom: top + 40, height: 40 }; return b; };
+  const before = { el: box(0), props: { padding: "1px" }, row: true }, since = { el: box(60), props: { padding: "1px" }, row: true, heldStill: true };
+  const got = look([before, since], () => true, undefined, undefined, { held: true });
+  same(got.standing, [before]);  // (one put in place while it is held is looked at as any other)
+  same(got.undone.map(([el]) => el), [since.el]);
+  before.el.folded = true;
+  same(look([before], () => true).standing, [before]);
+  before.el.folded = false;
+  same(look([before], () => true).standing, []);
+  same(look([before, since], () => true, undefined, undefined, { over: [before.el] }).standing, [before]);
+  Object.assign(before.el.rect, { left: 466, right: 932 });
+  same(look([before], () => true).standing, [before]);
 });
