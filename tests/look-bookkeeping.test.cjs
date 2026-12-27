@@ -208,16 +208,21 @@ test("a big row the page has taken out is let go of, and the look goes on", () =
 test("what is unfolded gives room to boxes in it only, once each: one around it is for the whole page to say", () => {
   const page = new Box(), answer = new Box(page), text = new Box(answer);
   Object.assign(answer, { nodeType: 1, localName: "p", textContent: "a".repeat(400), hasAttribute: () => false });
-  const show = (box, reading = new Map()) => {
-    const given = [], world = { Node: { ELEMENT_NODE: 1 }, MARK: "data-duowide", SILENT: /^script$/, LONG: 300, unsurveyed: false, reading, given,
-      reads: () => true, goneOver: () => [], readIn: () => null, survey: () => [[box, []]], wordsIn: () => true, giveReading: (e) => given.push(e) };
+  const show = (box, { reading = new Map(), pressed = false, unsurveyed = false } = {}) => {
+    const given = [], world = { Node: { ELEMENT_NODE: 1 }, MARK: "data-duowide", SILENT: /^script$/, LONG: 300, unsurveyed, surveyed: { n: 9 }, reading, given, unfoldings: new Set(),
+      reads: () => true, goneOver: () => [], readIn: () => null, justPressed: () => pressed, byPressed: () => false, oneMore: () => false, survey: () => [[box, []]], wordsIn: () => true, giveReading: (e) => given.push(e) };
     vm.runInNewContext(fn("cameToRead") + "\ncameToRead([answer], {}, true);", Object.assign(world, { answer }));
-    return { given, asks: world.unsurveyed };
+    return { given, asks: world.unsurveyed, apart: [...world.unfoldings] };
   };
   same(show(text).given, [text]);
   same(show(answer).given, [answer]);
-  same(show(text, new Map([[text, {}]])).given, []);
+  same(show(text, { reading: new Map([[text, {}]]) }).given, []);
   same(show(page).given, []);
   assert.equal(show(page).asks, true);
   assert.equal(show(text).asks, false);
+  // Unfolded by a tap, it is gone through by itself from then on, and at once even with the page still to be gone through.
+  same(show(text).apart, []);
+  same(show(text, { pressed: true }).apart, [answer]);
+  same(show(text, { unsurveyed: true }).given, []);
+  same(show(text, { unsurveyed: true, pressed: true }).given, [text]);
 });
