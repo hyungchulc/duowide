@@ -186,3 +186,38 @@ test("what the page has folded away or slid off to a side, or holds still under 
   Object.assign(before.el.rect, { left: 466, right: 932 });
   same(look([before], () => true).standing, [before]);
 });
+
+// A row given room while the page came, taken out of the page before the look that decides it anew.
+const hangs = between("  const hanging = (el, r", "    return null;\n  };\n");
+const decideAnew = between("    const again = ahead ?", "    const had = new Set(roomed.keys());");
+test("a big row the page has taken out is let go of, and the look goes on", () => {
+  for (const [count, connected] of [[401, false], [3, false], [401, true]]) {
+    const row = { isConnected: connected, contains: () => false };
+    row.getBoundingClientRect = () => (connected ? { left: 0, right: 400, top: 0, bottom: 40, width: 400, height: 40 } : { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 });
+    row.getElementsByTagName = () => Array.from({ length: count }, () => ({ getBoundingClientRect: row.getBoundingClientRect }));
+    // (Out of the page, the root of a box is the topmost box it was taken out with: it has no elementFromPoint.)
+    row.getRootNode = () => (connected ? { elementFromPoint: () => null } : row);
+    const roomed = new Map([[row, { "padding-right": "84px" }]]), undone = [];
+    const world = { ahead: false, anew: new Set([row]), roomed, goneBy: [], goesAlong: () => false, windowHeight: () => 600, anchorNow: () => null, unsetProps: (el) => undone.push(el), unroom: (el) => roomed.delete(el) };
+    vm.runInNewContext(hangs + "\nconst opened = (el, r) => hanging(el, r);\n" + decideAnew, world);
+    assert.equal(roomed.size, 0);
+    assert.equal(undone.length, connected ? 1 : 0);
+  }
+});
+
+test("what is unfolded gives room to boxes in it only, once each: one around it is for the whole page to say", () => {
+  const page = new Box(), answer = new Box(page), text = new Box(answer);
+  Object.assign(answer, { nodeType: 1, localName: "p", textContent: "a".repeat(400), hasAttribute: () => false });
+  const show = (box, reading = new Map()) => {
+    const given = [], world = { Node: { ELEMENT_NODE: 1 }, MARK: "data-duowide", SILENT: /^script$/, LONG: 300, unsurveyed: false, reading, given,
+      reads: () => true, goneOver: () => [], readIn: () => null, survey: () => [[box, []]], wordsIn: () => true, giveReading: (e) => given.push(e) };
+    vm.runInNewContext(fn("cameToRead") + "\ncameToRead([answer], {}, true);", Object.assign(world, { answer }));
+    return { given, asks: world.unsurveyed };
+  };
+  same(show(text).given, [text]);
+  same(show(answer).given, [answer]);
+  same(show(text, new Map([[text, {}]])).given, []);
+  same(show(page).given, []);
+  assert.equal(show(page).asks, true);
+  assert.equal(show(text).asks, false);
+});

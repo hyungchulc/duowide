@@ -4421,6 +4421,9 @@
   // What hangs out of a box: something it holds, placed apart from the rest, that shows just below or above it (a list or
   // a window opened out of a header's button). Null off the screen, where nothing tells what shows.
   const hanging = (el, r = el.getBoundingClientRect()) => {
+    // (A row the page has taken out since, as a script writes its header anew: its root is then a box, which can't be
+    // asked what shows at a place, and the look would end there, as would each one after it.)
+    if (!el.isConnected) return null;
     const root = el.getRootNode(), inside = el.getElementsByTagName("*");
     // (What shows at a place takes long to tell on a big page: it is asked only where something in the box reaches.)
     const reached = (y) => inside.length > 400 || [...inside].some((e) => { const q = e.ownerSVGElement ? r : e.getBoundingClientRect(); return q.top <= y && q.bottom >= y && q.width > 0; });
@@ -5695,7 +5698,12 @@
       if (unsurveyed || SILENT.test(n.localName)) continue;
       const len = n.textContent.length;
       if (!shown) letters += len;
-      else if (len >= LONG) for (const [e, words] of survey(n)) if (wordsIn(e)) giveReading(e, words, band);
+      else if (len >= LONG) for (const [e, words] of survey(n)) {
+        // (Not one around it, told by these words alone: a shop's whole page, its goods too, came in with one answer
+        // unfolded at its foot. That is for all that is written on the page to say. Nor one that has its room already.)
+        if (!n.contains(e)) unsurveyed = true;
+        else if (!reading.has(e) && wordsIn(e)) giveReading(e, words, band);
+      }
     }
     if (letters >= LONG) unsurveyed = true;
     for (const [box, came] of by) {
