@@ -5276,10 +5276,20 @@
     };
     const firsts = new Map();  // a picture -> the first piece, to the left and up, of the one it is a piece of
     const same = (a, b) => Math.abs(a - b) < 0.6;
+    // Equal-size adjacent pieces may share one name and one control (or neither), as on a map card. A different
+    // name or action is a different picture even when it touches the first: its overlap must be checked separately.
+    const told = new Map();
+    const toldBy = (m) => {
+      if (!told.has(m.node)) told.set(m.node, [m.node.closest("a[href],button,[role=link],[role=button]"),
+        ...["alt", "aria-label", "aria-labelledby", "title"].map((name) => (m.node.getAttribute(name) || "").trim())]);
+      return told.get(m.node);
+    };
     const pieceOf = (m) => {
       if (!m.picture || m.kind !== "photo") return m.node;
       if (!firsts.has(m)) {
-        const alike = list.filter((o) => o.picture && same(o.q.width, m.q.width) && same(o.q.height, m.q.height));
+        const own = toldBy(m);
+        const alike = list.filter((o) => o.picture && o.kind === "photo" && same(o.q.width, m.q.width) &&
+          same(o.q.height, m.q.height) && toldBy(o).every((v, i) => v === own[i]));
         let at = m;
         for (let next = m; next; next = alike.find((o) => (same(o.q.right, at.q.left) && same(o.q.top, at.q.top)) || (same(o.q.bottom, at.q.top) && same(o.q.left, at.q.left)))) at = next;
         firsts.set(m, at.node);
