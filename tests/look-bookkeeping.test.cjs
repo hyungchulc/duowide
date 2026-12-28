@@ -233,8 +233,8 @@ test("an overlap on one labelled or linked photo does not authorize an overlap o
   const compare = vm.runInNewContext(code + "\n(before, after) => worse(overlaps(before, null, true), overlaps(after, null, true))", {
     Node: { ELEMENT_NODE: 1 }, CONTROL: "a", carouselOf: () => null
   });
-  const item = (attrs = {}, clickable = false) => ({
-    nodeType: 1, contains: () => false, getAttribute: (name) => attrs[name] ?? null, closest: () => clickable ? {} : null
+  const item = (attrs = {}, action = null) => ({
+    nodeType: 1, contains: () => false, getAttribute: (name) => attrs[name] ?? null, closest: () => action
   });
   const rect = (left, right, top = 0, bottom = 120) => ({ left, right, top, bottom, width: right-left, height: bottom-top });
   const label = item();
@@ -247,5 +247,12 @@ test("an overlap on one labelled or linked photo does not authorize an overlap o
   assert.equal(testPair(item(), item({"aria-label":"second"})), true);
   assert.equal(testPair(item({title:"first"}), item()), true);
   assert.equal(testPair(item({"aria-labelledby":"caption"}), item()), true);
-  assert.equal(testPair(item({},true), item({},true)), true);
+  const mapCard = {}, otherCard = {};
+  assert.equal(testPair(item({},mapCard), item({},otherCard)), true);
+  assert.equal(testPair(item({},mapCard), item({},mapCard)), false, "tiles pressed together remain one picture");
+  assert.equal(testPair(item({alt:"Map"}), item({alt:" Map " })), false, "tiles with one name remain one picture");
+  assert.equal(testPair(item({alt:"Map"},mapCard), item({alt:"Map"},mapCard)), false);
+  assert.equal(testPair(item({alt:"Map"},mapCard), item({alt:"Map"},otherCard)), true);
+  assert.equal(testPair(item({alt:"West"},mapCard), item({alt:"East"},mapCard)), true);
+  assert.equal(testPair(item({alt:"a\nb",title:"c"}), item({alt:"a",title:"b\nc"})), true, "compare attributes separately");
 });
