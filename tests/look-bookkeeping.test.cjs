@@ -226,3 +226,26 @@ test("what is unfolded gives room to boxes in it only, once each: one around it 
   same(show(text, { unsurveyed: true }).given, []);
   same(show(text, { unsurveyed: true, pressed: true }).given, [text]);
 });
+
+// Adjacent equal-size map pieces may share their overlap identity; independently identified photos may not.
+test("an overlap on one labelled or linked photo does not authorize an overlap on its neighbour", () => {
+  const code = between("  const covers =", ";\n") + "\n" + between("  const ids = new WeakMap()", "  const worse = (before, after) => [...after].some((k) => !before.has(k));");
+  const compare = vm.runInNewContext(code + "\n(before, after) => worse(overlaps(before, null, true), overlaps(after, null, true))", {
+    Node: { ELEMENT_NODE: 1 }, CONTROL: "a", carouselOf: () => null
+  });
+  const item = (attrs = {}, clickable = false) => ({
+    nodeType: 1, contains: () => false, getAttribute: (name) => attrs[name] ?? null, closest: () => clickable ? {} : null
+  });
+  const rect = (left, right, top = 0, bottom = 120) => ({ left, right, top, bottom, width: right-left, height: bottom-top });
+  const label = item();
+  const testPair = (a, b) => {
+    const photos = [{ node: a, q: rect(0, 200), kind: "photo", picture: true }, { node: b, q: rect(200, 400), kind: "photo", picture: true }];
+    return compare([...photos, { node: label, q: rect(28, 148, 40, 60), kind: "text" }], [...photos, { node: label, q: rect(228, 348, 40, 60), kind: "text" }]);
+  };
+  assert.equal(testPair(item(), item()), false, "unlabelled map tiles remain a single picture");
+  assert.equal(testPair(item({alt:"first"}), item({alt:"second"})), true);
+  assert.equal(testPair(item(), item({"aria-label":"second"})), true);
+  assert.equal(testPair(item({title:"first"}), item()), true);
+  assert.equal(testPair(item({"aria-labelledby":"caption"}), item()), true);
+  assert.equal(testPair(item({},true), item({},true)), true);
+});
