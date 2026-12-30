@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DuoWide-Frames
 // @namespace    https://github.com/hyungchulc/duowide
-// @version      2.0.30
+// @version      2.0.31
 // @description  Part of DuoWide: keeps a widened page from sliding sideways when a swipe starts in a frame laid into it, such as an ad or an embedded video, and tells the page when a video in a frame is pressed.
 // @author       hyungchulc
 // @homepageURL  https://github.com/hyungchulc/duowide
@@ -37,21 +37,27 @@
       else style.removeProperty(TOUCH);
     }
     held = [];
-    const html = document.documentElement;
-    // (A frame whose own page scrolls sideways keeps it: its reader swipes it.)
-    if (!on || !html || html.scrollWidth > innerWidth + 1) return;
-    for (const el of [html, document.body]) {
-      if (!el) continue;
-      const cs = getComputedStyle(el);
-      if (!/^(auto|manipulation)$/.test(cs.touchAction)) continue;  // (one it sets itself stays)
-      // (Its body only when it scrolls by itself as WebKit counts, cut off sideways: there the touch starts afresh.)
-      if (el !== html && !/auto|scroll/.test(cs.overflowX + cs.overflowY)) continue;
-      const { style } = el;
-      const before = style.getPropertyValue(TOUCH), priority = style.getPropertyPriority(TOUCH);
-      style.setProperty(TOUCH, HOLD, "important");
-      held.push({ style, before, priority, applied: style.getPropertyValue(TOUCH), appliedPriority: style.getPropertyPriority(TOUCH) });
-    }
+    if (!holds()) return;
+    for (const el of [document.documentElement, document.body, ...document.querySelectorAll("*")]) if (el) keep(el);
   }
+  // (A frame whose own page scrolls sideways keeps it: its reader swipes it.)
+  const holds = () => on && !!document.documentElement && document.documentElement.scrollWidth <= innerWidth + 1;
+  // Its page, and each box in it that scrolls by itself as WebKit counts (its body, cut off sideways, is one): there the
+  // touch starts afresh. (Not one that scrolls sideways, nor what is in it, nor one that sets a value of its own that
+  // lets no touch slide the page.)
+  function keep(el) {
+    const across = (e) => /auto|scroll/.test(getComputedStyle(e).overflowX) && e.scrollWidth > e.clientWidth + 1;
+    const cs = getComputedStyle(el), own = cs.touchAction, html = document.documentElement;
+    if (el !== html && !/auto|scroll/.test(cs.overflowX + cs.overflowY)) return;
+    if (!/^(auto|manipulation)$/.test(own) && !(/pan-x/.test(own) && /pan-y/.test(own))) return;
+    for (let e = el; e && e !== html; e = e.parentElement) if (across(e)) return;
+    const { style } = el;
+    const before = style.getPropertyValue(TOUCH), priority = style.getPropertyPriority(TOUCH);
+    style.setProperty(TOUCH, /pan-x/.test(own) && !/pinch-zoom/.test(own) ? "pan-y" : HOLD, "important");
+    held.push({ style, before, priority, applied: style.getPropertyValue(TOUCH), appliedPriority: style.getPropertyPriority(TOUCH) });
+  }
+  // (One that came, or came to scroll, since: for the next touch.)
+  addEventListener("touchstart", (e) => { if (holds()) for (const el of e.composedPath()) if (el instanceof Element) keep(el); }, { passive: true, capture: true });
 
   function tell() {
     for (const f of document.querySelectorAll("iframe, frame")) {

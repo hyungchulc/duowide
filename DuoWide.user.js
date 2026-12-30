@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DuoWide
 // @namespace    https://github.com/hyungchulc/duowide
-// @version      2.0.30
+// @version      2.0.31
 // @description  Lets web pages use the whole iPhone Duo outer screen in Safari, under the side strip, and keeps what you tap clear of the strip.
 // @author       hyungchulc
 // @homepageURL  https://github.com/hyungchulc/duowide
@@ -1457,7 +1457,7 @@
   let wide = false, wideAt = 0, seenX = 0, focusedAt = -Infinity;  // (seenX: where the page last was sideways, see watch; focusedAt: see revealing)
   let wideSince = 0;  // since when the page has been that wide, free for a finger to pan (see leftEdge)
   const STILL = 120;  // (milliseconds since its last scroll that a page counts as moving: see pin)
-  let backed = { frames: Infinity, by: 0 }, shoved = 0, shovedUntil = 0;  // the page's last put-back: how far, and how many frames ago; how many a finger undid running, and until when it is left to that finger (see watch)
+  let backed = { at: -Infinity, frames: Infinity, by: 0 }, shoved = 0, shovedUntil = 0;  // the page's last put-back: when, how many frames ago (up to 2), how far; how many a finger undid running, and until when it is left to that finger (see watch)
   // A field that takes the keyboard (or a picker) is scrolled into view by Safari as that comes up, and centered across
   // the part it shows (WebKit's _zoomToFocusRect): on the widened page, one right of that part's middle (a search box
   // after a menu, as under each DC gallery's list) slides the page sideways too, in a quarter of a second. Put back at
@@ -1506,7 +1506,9 @@
     if (root.style.getPropertyValue("touch-action") !== hold && (/^(auto|manipulation)$/.test(own) || /pan-x/.test(own))) setProp(root, "touch-action", hold);
     // WebKit can't set that hold for a finger that comes down on the page still gliding, even in the last slow second of
     // a glide that shows no move any more: it leaves such a touch out (_shouldIgnoreTouchEvent, so the page hears nothing
-    // of it either), and only what the touch before had set may still be there. Two of the seven slides in his recording
+    // of it either). What the touch before had set is still there, so with every touch held these are too (in Safari on
+    // the simulator, 12-30: up and across onto a glide, the page went no point sideways), unless a script scrolled the
+    // page since (WebKit lets go of it then, as when the glide ends). Two of the seven slides in his recording
     // of The Verge were such touches (11-04 02:25, the page had last heard of a touch 0.8 and 1.2 seconds before). One
     // that goes up and across, with no hold, takes the page some 100 points past its left edge, on the rubber band, as
     // on The Verge any touch did (11-04 00:56, "the verge 얘는 왜이러냐"; see bodyPans for why any). Kept from bouncing
@@ -1526,8 +1528,8 @@
         // and a glide loses what went by since, 17 points gliding 11 a frame; scrollBy goes that far from where Safari
         // has it now, WebKit's DeltaUpdate, up and down left alone.)
         scrollBy({ left: x - scrollX, top: 0, behavior: "instant" });
-        const was = (backed = { frames: 0, by: off });
-        requestAnimationFrame(function count() { if (backed === was && ++was.frames <= 12) requestAnimationFrame(count); });
+        const was = (backed = { at: performance.now(), frames: 0, by: off });
+        requestAnimationFrame(() => { was.frames++; requestAnimationFrame(() => { was.frames++; }); });
       }
     }
     seenX = scrollX;
@@ -1884,10 +1886,20 @@
   // itself (Amazon's cards of four products, overflow auto) took no sideways drag at all, and the row stopped under the
   // finger whenever one of them was in the middle (his recording, 11-03: "40초 이후에는 내가 스크롤을해도 캐러셀이
   // 안넘어감").
+  // A finger's moves can be taken from Safari (a swipe on a carousel, a row scrolled here: see swipe) only where it waits,
+  // before it scrolls anything, for the page to answer the first of them: where a listener for them says it may. It is
+  // said of those boxes alone. Said of the whole page, as it was, it lost the hold: a flick over before a busy page
+  // answers has the finger lifted with nothing scrolling yet, WebKit drops what the touch had set
+  // (_resetPanningPreventionFlags), and the scroll that then comes takes the page over by all of the strip's width, no
+  // finger on it (in Safari on the simulator, 12-30: a page busy 300 ms at a time, held everywhere, slid 84 with a flick
+  // of 170 ms, and not at all with nothing there to wait for). Elsewhere Safari scrolls from the finger's first move,
+  // held.
+  const waitedOn = new WeakSet();
+  let onSwipe = null;  // (what hears the moves there: see swipe)
+  const waitOn = (el) => { if (!waitedOn.has(el)) { waitedOn.add(el); el.addEventListener("touchmove", (e) => { if (onSwipe) onSwipe(e); }, { passive: false }); } };
   const holds = new Set();  // boxes given the page's touch-action
   const contained = new Set();  // boxes that scroll sideways, kept from handing a drag on
   const rowsHeld = new Set();  // boxes given it that scroll sideways: scrolled that way here (see drag)
-  let flat = new WeakSet();  // boxes seen not to scroll by themselves: not looked at again
   const sideways = (el, cs) => /auto|scroll/.test(cs.overflowX) && el.scrollWidth > el.clientWidth + 1;
   // The body is one to keep its own only where it does scroll sideways by itself. With <html> left at visible its
   // overflow is the page's, and the page is held or wide whatever the body's width reads as; but to WebKit an element
@@ -1902,25 +1914,62 @@
   };
   // (Up to one fixed on the screen: what scrolls under it is the page.)
   const inSideways = (el) => {
-    for (let a = el; a && a !== document.body && a !== document.documentElement; a = a.parentElement) {
+    for (let a = el; a && a !== document.body && a !== document.documentElement; a = a.assignedSlot || up(a)) {
       const cs = getComputedStyle(a);
       if (a !== el && sideways(a, cs) && !rowsHeld.has(a)) return true;
       if (cs.position === "fixed") return false;
     }
     return false;
   };
+  // Whether the page is gliding up or down with no finger on it, told by how it slows: let go, Safari has it keep 0.998 of
+  // its speed each millisecond, and no finger goes that evenly. A page hears nothing of a finger that comes down on it
+  // while it still glides (see pin), nor of that one lifting: this tells, five or six frames after. `at`, `y` and `x`:
+  // when and where each scroll of the page found it, told as they come. (On the fingers and glides in his recording of
+  // 12-30, 60 and 30 scrolls a second: two in three frames of a glide, one in twenty under a finger.)
+  // So it is, too, for a moment after a finger heard to lift before the page went anywhere under it (see waitOn).
+  const SLOWS = Math.log(0.998);
+  let lately = [], liftedAt = -Infinity;  // (liftedAt: when such a finger lifted)
+  function gliding(at, y, x) {
+    if (lately.length && at - lately[lately.length - 1][0] > 60) lately = [];  // (it stood still between: another finger, another glide)
+    lately.push([at, y, x]);
+    while (lately.length > 2 && at - lately[0][0] > 150) lately.shift();
+    const n = lately.length, [t0, y0] = lately[0], span = at - t0;
+    if (n < 4 || span < (n < 5 ? 95 : 80)) return false;
+    let m = 1;
+    while (m < n - 2 && lately[m][0] - t0 < span / 2) m++;
+    const [tm, ym] = lately[m], first = (ym - y0) / (tm - t0), second = (y - ym) / (at - tm);
+    const slowed = second / first / Math.exp((SLOWS * span) / 2);  // (1: just as a glide would)
+    if (Math.abs(first) < pt(0.03) || !(slowed >= 0.88 && slowed <= 1.06)) return false;
+    return lately.every(([t, was], i) => {
+      if (!i) return true;
+      const [before, from] = lately[i - 1], due = first * Math.exp(SLOWS * ((before + t) / 2 - (t0 + tm) / 2)) * (t - before);
+      return Math.abs(was - from - due) <= Math.abs(due) * 0.3 + pt(1.5);
+    });
+  }
+  // How fast it goes sideways, points a 60th of a second, over its last few scrolls: one of them may come early or late.
+  const sideSpeed = () => {
+    const [at, , x] = lately[lately.length - 1], [t, , was] = lately.find(([t]) => at - t <= 50);
+    return at > t ? (Math.abs(x - was) / (at - t)) * 16.7 : 0;
+  };
   let holdY = 0;  // scrollY as the boxes around it were last held
   const contain = (el, cs) => { if (!contained.has(el) && cs.overscrollBehaviorX === "auto") { setProp(el, "overscroll-behavior-x", "contain"); contained.add(el); } };
+  // What a box with a setting of its own is held to: up and down, and a pinch where its own lets one zoom. (pan-x pan-y,
+  // which keeps a pinch from zooming, lets a touch slide the page as much as auto does.) None where a touch can't slide
+  // the page there, or where up and down is the page's script's.
+  const heldTo = (own) => (/^(auto|manipulation)$/.test(own) ? HOLD : /pan-x/.test(own) && /pan-y/.test(own) ? (/pinch-zoom/.test(own) ? HOLD : "pan-y") : "");
   const holdIf = (el, cs) => {
     if (!/auto|scroll/.test(cs.overflowX + cs.overflowY)) return;
     if (el === document.body && bodyPans(cs)) return;
     const across = el !== document.body && sideways(el, cs);
     if (across) contain(el, cs);
-    if (!/^(auto|manipulation)$/.test(cs.touchAction) || inSideways(el)) return;
-    setProp(el, "touch-action", HOLD);  // (over a sheet that puts every part of a notice back to auto, important and all)
+    if (across && el.ownerDocument !== document) return;  // (in a frame: no finger on it is heard here, so the browser scrolls it)
+    const to = heldTo(cs.touchAction);
+    if (!to || inSideways(el)) return;
+    setProp(el, "touch-action", to);  // (over a sheet that puts every part of a notice back to auto, important and all)
     holds.add(el);
-    if (across) rowsHeld.add(el);
+    if (across) holdRow(el);
   };
+  const holdRow = (el) => { rowsHeld.add(el); waitOn(el); };
   // (A page's script that writes a box's whole style anew drops the hold with the rest: it is one to hold again, and
   // what it had before is gone too.)
   const lostHold = (el) => {
@@ -1942,7 +1991,7 @@
     for (const el of holds) {
       lostHold(el);
       if (!holds.has(el)) continue;
-      if (el.isConnected && !inSideways(el) && !(el === document.body && bodyPans(getComputedStyle(el)))) continue;
+      if (el.isConnected && el.ownerDocument.defaultView && !inSideways(el) && !(el === document.body && bodyPans(getComputedStyle(el)))) continue;
       unsetProps(el, ["touch-action"]);
       holds.delete(el);
       rowsHeld.delete(el);
@@ -1954,18 +2003,36 @@
     }
     if (!document.body || wide || zoomed()) return;
     holdFrames(true);
-    // (One held, counted again: it may have come to scroll sideways since, or no longer do.)
-    const recount = (el) => {
-      const cs = getComputedStyle(el);
-      if (!sideways(el, cs) || el === document.body) { rowsHeld.delete(el); return; }
-      contain(el, cs);
-      rowsHeld.add(el);
-    };
     // The body as well, looked at every time (a menu that opens holds the page still by its body's overflow): a page
     // that cuts its body off sideways (overflow-x hidden) has it scroll up and down by itself as WebKit counts, though
     // the page scrolls, and every touch on the page started afresh there.
     if (!holds.has(document.body)) holdIf(document.body, getComputedStyle(document.body));
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT, {
+    holdIn([document.body], span);
+    for (const f of document.querySelectorAll("iframe, frame")) holdInFrame(f);
+  }
+  // The boxes in `roots` and in the open insides of components there, those within `span` (screens from the top of the
+  // window, down to so many).
+  // (Each read every time. One once seen not to scroll by itself was passed over from then on, which saved nothing, the
+  // walk being most of the cost; and a box may come to: a shop's description, cut off while it is folded, scrolls by
+  // itself once it is unfolded, and every finger that went up and across on it from then on slid the page over by the
+  // strip's width. His recording, 12-30.)
+  function holdIn(roots, span) {
+    // (One held, counted again: it may have come to scroll sideways since, or no longer do.)
+    const recount = (el, cs) => {
+      if (!sideways(el, cs) || el === document.body) { rowsHeld.delete(el); return; }
+      contain(el, cs);
+      if (el.ownerDocument === document) { holdRow(el); return; }
+      unsetProps(el, ["touch-action"]);
+      holds.delete(el);
+    };
+    const look = (el) => {
+      // (Words and links laid in lines have no box of their own to scroll: most of a page, passed over unread.)
+      if (!el.clientHeight || !el.clientWidth) return;
+      const cs = getComputedStyle(el);
+      if (holds.has(el)) recount(el, cs);
+      else if (/auto|scroll/.test(cs.overflowX + cs.overflowY)) holdIf(el, cs);
+    };
+    const filter = {
       acceptNode(el) {
         if (el.hasAttribute(MARK) || (!inLayout(el) && getComputedStyle(el).display !== "contents") || (writing && inWriting(el))) return NodeFilter.FILTER_REJECT;
         const r = el.getBoundingClientRect();
@@ -1975,16 +2042,75 @@
         if (r.width && r.height && ((r.bottom < span[0] * windowHeight() && bottomOf(el, r) < span[0] * windowHeight()) || r.top > span[1] * windowHeight())) return NodeFilter.FILTER_REJECT;
         return NodeFilter.FILTER_ACCEPT;
       },
-    });
-    for (let el = walker.nextNode(); el; el = walker.nextNode()) {
-      if (holds.has(el)) { recount(el); continue; }
-      if (contained.has(el) || flat.has(el)) continue;
-      // (Words and links laid in lines have no box of their own to scroll: most of a page, passed over unread.)
-      if (!el.clientHeight || !el.clientWidth) continue;
-      const cs = getComputedStyle(el);
-      if (!/auto|scroll/.test(cs.overflowX + cs.overflowY)) { flat.add(el); continue; }
-      holdIf(el, cs);
+    };
+    const see = (el) => { look(el); if (el.shadowRoot) walk(el.shadowRoot); };
+    const walk = (root) => {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, filter);
+      for (let el = walker.nextNode(); el; el = walker.nextNode()) see(el);
+    };
+    for (const root of roots) {
+      if (root !== document.body) {
+        if (filter.acceptNode(root) === NodeFilter.FILTER_REJECT) continue;
+        see(root);
+      }
+      walk(root);
     }
+  }
+  // A frame without an address of its own (its text given or written by the page: many an ad) has no DuoWide-Frames in
+  // it (see holdFrames): Safari runs an extension's scripts only where there is one. The page reaches into it, though, so
+  // what is in it is held from here. (Not one that is written in: what is set in there may be saved with the text. One
+  // written into by the page reads as being at the page's own address.)
+  function holdInFrame(f) {
+    let doc = null;
+    try { doc = f.contentDocument; } catch (e) { /* another site's */ }
+    const html = doc && doc.documentElement;
+    if (!html || !doc.body || f.contentWindow.__duoWideFrame) return;
+    // (Nor one that scrolls sideways by itself: its reader swipes it.)
+    if (doc.designMode === "on" || doc.body.isContentEditable || html.scrollWidth > f.clientWidth + 1) {
+      for (const el of holds) if (el.ownerDocument === doc) { unsetProps(el, ["touch-action"]); holds.delete(el); rowsHeld.delete(el); }
+      return;
+    }
+    const to = heldTo(getComputedStyle(html).touchAction);
+    if (to && !holds.has(html)) { setProp(html, "touch-action", to); holds.add(html); }
+    holdIn([doc.body], [-Infinity, Infinity]);
+  }
+
+  // What the page puts in, or gives another class, style or state, is looked at as the next frame is drawn, with all
+  // there is in it (a class reaches that too): who has just unfolded something goes on to scroll it, and the next look
+  // comes a second later, or once the page stands still. A touch-action moves nothing that shows. On a page that never
+  // stops changing, no more than a small share of the time: what changes meanwhile is looked at together after.
+  const toHold = new Set();
+  let holdWaits = false, holdFrom = 0;  // from when it may look again
+  const TOUCHED = /(?:^|;)\s*(?:overflow|touch-action|display|content-visibility)[-xy]*\s*:[^;]*/gi;  // (what of a box's style tells)
+  function holdChanged(records) {
+    const told = (style) => String((style || "").match(TOUCHED));
+    for (const rec of records) {
+      if (rec.type === "childList") { for (const n of rec.addedNodes) if (n.nodeType === Node.ELEMENT_NODE) toHold.add(n); }
+      else if (!rec.target.ownerSVGElement && !/^(src|srcset|sizes|href|alt|title|value)$/.test(rec.attributeName) &&
+        (rec.attributeName !== "style" || told(rec.oldValue) !== told(rec.target.getAttribute("style")))) toHold.add(rec.target);
+    }
+    if (!toHold.size || holdWaits) return;
+    holdWaits = true;
+    setTimeout(() => requestAnimationFrame(() => {
+      holdWaits = false;
+      const all = toHold.size > 40 || [...toHold].some((el) => el.contains(document.body) || /^(style|link)$/.test(el.localName));
+      const roots = all ? [document.body] : [...toHold].filter((el) => el.isConnected && ![...toHold].some((o) => o !== el && o.contains(el)));
+      for (const el of toHold) lostHold(el);
+      toHold.clear();
+      if (!strip || !document.body || wide || passing()) return;
+      const from = performance.now();
+      if (all && !holds.has(document.body)) holdIf(document.body, getComputedStyle(document.body));
+      holdIn(roots, [-1, 3]);
+      holdFrom = performance.now() + 30 * (performance.now() - from);
+      if (changes) changes.takeRecords();  // its own restyling
+    }), Math.max(0, holdFrom - performance.now()));
+  }
+  // And a box under the finger that no look has held all the same (switched by the state of another box, by a rule put in
+  // by a script): too late for this touch, but the next one finds it held.
+  function holdUnder(path) {
+    if (!strip || !document.body || wide || zoomed()) return;
+    for (const el of path) if (el instanceof Element && el !== document.documentElement && !holds.has(el) && !el.hasAttribute(MARK) && !(writing && inWriting(el))) holdIf(el, getComputedStyle(el));
+    if (changes) changes.takeRecords();  // its own restyling
   }
 
   // A page scrolled on past the screens the last look held, without stopping, came to boxes still left as they were:
@@ -2223,7 +2349,6 @@
     rowsHeld.clear();
     contained.clear();
     holdFrames(false);
-    flat = new WeakSet();
     insets.clear();
     for (const box of reading.keys()) box.removeAttribute(READS);
     reading.clear();
@@ -4489,6 +4614,26 @@
   // page to write a post on lays its subjects out so (Swiper), and the row, taken for one that wants more lines, stood
   // on three, all below it pushed down (his recording, 12-27: "글쓰기도.. 이것도 해결해라").
   function carouselOf(el) {
+    const c = slidesOf(el);
+    if (c && !waitedOn.has(c) && !/auto|scroll/.test(getComputedStyle(c).overflowX) && rowIn(c)) waitOn(c);  // (one its script slides: see swipe)
+    return c;
+  }
+  // Whether what runs past the sides of a box is a box or a picture, not words held to one line: a title cut off with
+  // "…" reads as wide as any row, and no finger is to wait there.
+  const noRow = new WeakMap();  // such a box -> how wide what it holds was then
+  function rowIn(box) {
+    if (noRow.get(box) === box.scrollWidth) return false;
+    const b = box.getBoundingClientRect(), all = [...box.children];
+    for (let i = 0; i < all.length; i++) {
+      if (i >= 60) return true;
+      const e = all[i], r = e.getBoundingClientRect();
+      if (r.width >= 1 && (r.right > b.right + 1 || r.left < b.left - 1) && (/^(img|video|canvas|iframe)$/.test(e.localName) || !/^(inline|contents)$/.test(getComputedStyle(e).display))) return true;
+      all.push(...e.children);
+    }
+    noRow.set(box, box.scrollWidth);
+    return false;
+  }
+  function slidesOf(el) {
     for (let e = up(el); e && e !== document.body; e = up(e)) {
       if (e.scrollWidth <= e.clientWidth + 1) continue;
       const cs = getComputedStyle(e);
@@ -8315,6 +8460,7 @@
       if (!strip) return;
       edgeTaken();
       if (records.some((rec) => rec.target === document.body && (rec.attributeName === "style" || rec.attributeName === "class"))) holdBody();
+      holdChanged(records);
       const rewritten = records.filter((rec) => rec.attributeName === "style" && keepers.has(rec.target) && taken(rec.target).length).map((rec) => rec.target);
       if (rewritten.length) {  // (see rehold)
         const now = performance.now();
@@ -8424,10 +8570,13 @@
         // for one, it left the page a strip's width off through the next slide's whole glide: 0.8 and 1.7 seconds, his
         // recording, 11-04 02:25). Still back where it was after that, a finger the page never heard of is on it, and
         // each put-back only shakes the page from side to side: it is left to the finger for a while, longer each time
-        // running, as there is no telling when it lifts. (A touch on a page gliding, see pin.)
-        const echo = backed.frames < 2;
-        if (stood >= 150) shoved = shovedUntil = 0;
-        if (!echo && backed.frames <= 12 && far >= Math.max(backed.by / 2, pt(8))) { backed.frames = Infinity; shovedUntil = performance.now() + 250 * 2 ** Math.min(shoved++, 3); }
+        // running, or until the page glides, the finger gone. (A touch on a page gliding, see pin.) Within a fifth of a
+        // second, not a dozen frames: they lasted twice as long on his phone, drawing thirty a second, and each next
+        // stroke of a finger was taken for one that pushed back. The page stood 1.3 and 2 seconds a strip's width off as
+        // it glided (his recording, 12-30).
+        const echo = backed.frames < 2, glides = gliding(slid, scrollY, scrollX) || slid - liftedAt < 400;
+        if (stood >= 150 || glides) shoved = shovedUntil = 0;
+        if (!echo && !glides && slid - backed.at <= 200 && far >= Math.max(backed.by / 2, pt(8))) { backed.at = -Infinity; shovedUntil = slid + 250 * 2 ** Math.min(shoved++, 3); }
         const off = !touching && !revealing() && !echo && performance.now() >= shovedUntil && far > 0.5 && !passing();
         if (jumped && off) pin(false, true);
         else if (off && step >= pt(8) && stood >= 100) {
@@ -8440,10 +8589,15 @@
         // as often as it takes. Not while it goes sideways faster, as under a finger, nor so often while it goes up or
         // down fast: WebKit puts it where the page last knew it to be, up or down too, and each time it loses some of
         // the glide (17 points, gliding 11 a frame, in that recording). A good way off, as a finger pushes it fast that
-        // far and on to the page's end, it waits a moment for that finger to lift (a tenth of a second or so, in his
-        // recordings). A page still after its slide is put back once still, by the timer below. (Slid to a field taking
-        // the keyboard: once Safari's slide is over, gliding back, see revealing.)
-        else if (off && !wide && !zoomed() && across <= pt(8) && far >= pt(rise <= pt(6) ? 3 : 24) && (far < pt(24) || performance.now() - swept >= 80)) pin(false, true);
+        // far and on to the page's end, it waits for that finger to lift, until the page glides by itself (a quarter of a
+        // second at most: how it goes may not tell). On its way to that end and there within about as long, it is left to
+        // get there, where Safari stops it: put back before, even a point short of it, it goes on from there, again and
+        // again. A page still after its slide is put back once still, by the timer below. (Slid to a field taking the
+        // keyboard: once Safari's slide is over, gliding back, see revealing.)
+        else if (off && !wide && !zoomed() && across <= pt(8) && far >= pt(rise <= pt(6) ? 3 : 24)) {
+          const onItsWay = across > pt(0.5) && far + 12 * sideSpeed() >= strip.gap - 1;
+          if (far < pt(24) || ((glides || performance.now() - swept >= 250) && !onItsWay)) pin(false, true);
+        }
         clearTimeout(pinTimer);
         const glide = revealing();
         pinTimer = setTimeout(() => pin(glide), glide ? 300 : 150);
@@ -8511,6 +8665,7 @@
       refixAllSoon(told[1] === "used" ? 0 : 300);
     });
     for (const type of ["load", "play"]) document.addEventListener(type, noteMedia, true);
+    document.addEventListener("load", (e) => { if (/^i?frame$/.test(e.target.localName)) requestAnimationFrame(() => { if (strip && framesHeld && !passing()) holdInFrame(e.target); }); }, true);
     document.addEventListener("load", (e) => {
       if (!strip || strip.side !== "both" || e.target.localName !== "img" || passing()) return;
       frozen = new Map();
@@ -8529,6 +8684,7 @@
       touching = true;
       touchedAt = performance.now();
       fingerAt = e.touches.length === 1 ? [e.touches[0].clientX, e.touches[0].clientY] : null;
+      holdUnder(e.composedPath());
     }, { passive: true, capture: true });
     // (A finger sliding, past where a tap still stays a tap, or more than one: see rowScrolled.)
     addEventListener("touchmove", (e) => {
@@ -8539,17 +8695,18 @@
     // touch-action (see pin) keeps Safari from sliding the page sideways, but a sideways swipe that drifts up or down a
     // little still scrolls the page by that much: a carousel the page slides itself crept the page up or down with
     // every swipe. A swipe on one that starts out sideways moves the page not at all; the carousel keeps getting the
-    // touches. Nor does touch-action hold everywhere: in a box WebKit starts a touch's touch-action afresh in (see
-    // holdBoxes), given the page's own, a quick sideways drag still slid the page by the strip's width (his GitHub
-    // page's table, 11-02, measured on the phone with test/debug-touch.py: the table, the box round the README and the
-    // page all pan-y pinch-zoom, and the page 72 points sideways 93 ms into a drag that went 21 points across in 11),
-    // and it may not for a finger that stops the page gliding (see pin), where the page hears of one at all: WebKit lets
-    // the hold go as a glide ends. There a swipe that starts out plainly sideways, twice as far across as up or down, is
-    // held too. Nothing else is held back: once a touch is, Safari does nothing more with it, so a pinch whose first finger moved before the
-    // second came down zoomed nothing, and a swipe from the page's edge went neither back nor forward. There too, left
-    // alone: whatever the browser scrolls sideways itself under the finger and still can (a row held is scrolled here
-    // instead, below), fields, players, a press held before moving (selecting text), a swipe while text is selected
-    // (its handles), two fingers, a page zoomed in or wider than the screen, and a swipe from either edge of the page.
+    // touches. Safari waits for that only on such a carousel, and on a row scrolled here (see waitOn). On a page that
+    // has it wait by a listener of its own, a flick may be let go of before the hold tells, and slide the page (see
+    // waitOn; his GitHub page's table, 11-02, all of the page waited for by this script then, measured on the phone with
+    // test/debug-touch.py: the table, the box round the README and the page all pan-y pinch-zoom, and the page 72 points
+    // sideways 93 ms into a drag that went 21 points across in 11). There, in a box that scrolls by itself and on a page
+    // that may be gliding, a swipe that starts out plainly sideways, twice as far across as up or down, is held too.
+    // Nothing else is held back: once a touch is, Safari does nothing more with it, so a pinch whose first finger moved
+    // before the second came down zoomed nothing, and a swipe from the page's edge went neither back nor forward. There
+    // too, left alone: whatever the browser scrolls sideways itself under the finger and still can (a row held is
+    // scrolled here instead, below), fields, players, a press held before moving (selecting text), a swipe while text is
+    // selected (its handles), two fingers, a page zoomed in or wider than the screen, and a swipe from either edge of
+    // the page.
     let swipe = null;
     const EDGE = 32, GLIDE = 500;  // (GLIDE: since the page's last scroll, milliseconds, that it may still be gliding, too slowly to tell)
     const nearEdge = (x) => { const { lo, hi } = clearBand(); return x < lo + pt(EDGE) || x > hi - pt(EDGE); };
@@ -8664,9 +8821,16 @@
       glideOn(row, snap, Math.max(-6, Math.min(6, v)));
     }
     const selectedIn = (row) => { const sel = getSelection(); return !!sel && !sel.isCollapsed && sel.rangeCount > 0 && sel.getRangeAt(0).intersectsNode(row); };
+    let lent = null, heard = null;  // a box that hears this touch's moves for as long as it lasts; the last move heard
+    const giveBack = () => { if (lent) lent.removeEventListener("touchmove", onSwipe); lent = heard = null; };
+    // Whether the page itself had Safari wait, the last touch: its first move could be stopped where no box of ours has
+    // it wait. (Only that tells: a touch as it comes down reads as one that can't be stopped, with nothing listening for
+    // that that may.)
+    let waitedThere = false;
     addEventListener("touchstart", (e) => {
       swipe = null;
       stopping = null;
+      giveBack();
       if (drag) endDrag(e, true);  // (a second finger)
       const path = e.composedPath();
       for (const [row, glide] of glides) {
@@ -8683,8 +8847,13 @@
       if (!rows.length && (edge || getSelection()?.isCollapsed === false)) return;
       const across = rows.length ? 1 : carouselOf(e.target) ? 1 : inScroller(path) || performance.now() - slid < GLIDE ? 2 : 0;
       if (across) swipe = { x, y: e.touches[0].clientY, at: e.timeStamp, way: "", path, across, rows, edge };
+      if (across === 2 && waitedThere) { lent = e.target; lent.addEventListener("touchmove", onSwipe, { passive: false }); }
     }, { passive: true, capture: true });
-    addEventListener("touchmove", (e) => {
+    // (Heard at the box Safari waits on, which alone may stop it, or else at the window.)
+    onSwipe = (e) => {
+      if (e === heard) return;
+      if (!heard && (lent || e.currentTarget === window)) waitedThere = e.cancelable;
+      heard = e;
       if (stopping && (e.touches.length !== 1 || Math.hypot(e.touches[0].clientX - stopping.x, e.touches[0].clientY - stopping.y) > pt(6))) stopping = null;
       if (drag && e.touches.length !== 1) endDrag(e, true);
       if (!swipe || e.touches.length !== 1) { swipe = null; return; }
@@ -8698,12 +8867,14 @@
           if (swipe.way === "x") startDrag(e);
         } else swipe.way = Math.abs(dx) > swipe.across * Math.abs(dy) && e.timeStamp - swipe.at < 400 && !sideways(swipe.path, dx) ? "x" : "y";
       }
-      if (swipe.way === "x" && e.cancelable) e.preventDefault();
+      if (swipe.way === "x" && e.cancelable && e.currentTarget !== window) e.preventDefault();
       if (drag) moveDrag(e);
-    }, { passive: false });
+    };
+    addEventListener("touchmove", onSwipe, { passive: true });
     for (const type of ["touchend", "touchcancel"]) {
       addEventListener(type, (e) => {
         if (e.touches.length) return;
+        giveBack();
         stopTap = stopping && type === "touchend" ? { row: stopping.row, at: performance.now() } : null;
         stopping = null;
         if (drag) endDrag(e, type === "touchcancel");
@@ -8721,7 +8892,10 @@
     for (const type of ["touchend", "touchcancel"]) {
       addEventListener(type, (e) => {
         touching = e.touches.length > 0;
-        if (!touching && slidAt >= touchedAt) slidAt = performance.now();  // (lifted from sliding: its glide)
+        if (!touching && slidAt >= touchedAt) {
+          slidAt = performance.now();  // (lifted from sliding: its glide)
+          if (lastScroll < touchedAt) liftedAt = slidAt;  // (all of it still to come: see gliding)
+        }
         if (strip && !touching) { liftBar(); pin(false, true); refixAllSoon(400); }
       }, { passive: true, capture: true });
     }
