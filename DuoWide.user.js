@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DuoWide
 // @namespace    https://github.com/hyungchulc/duowide
-// @version      2.0.32
+// @version      2.0.33
 // @description  Lets web pages use the whole iPhone Duo outer screen in Safari, under the side strip, and keeps what you tap clear of the strip.
 // @author       hyungchulc
 // @homepageURL  https://github.com/hyungchulc/duowide
@@ -2360,6 +2360,7 @@
     shades.clear();
     shadeSizes.disconnect();
     goneThrough = new WeakMap();
+    loosed = new Set();
     unshown = new WeakMap();
     showing.disconnect();
     outs.clear();
@@ -4824,23 +4825,59 @@
   // what slides sideways: as it still does with them let wrap, or as they do themselves, a line of news that runs by.
   // (-webkit-nbsp-mode is WebKit's own, and so Safari's alone.)
   const LOOSE = [["-webkit-nbsp-mode", "space", /\u00a0/], ["overflow-wrap", "anywhere", /\S{20}/]];
-  const stuck = (n) => LOOSE.some(([, , such]) => such.test(n.data));
-  // Lets those of them (block -> its words) wrap that end further in for it: the blocks, each with what was set on it.
-  // (What slides is told once all of them are: three paragraphs in a box that is scrolled sideways had each been held for
-  // the two others.) `room`: how much further out a block would end without the room it has from us.
-  function loosen(found, room) {
-    const done = [...found].map(([block, nodes]) => [block, loosenOne(block, nodes, room ?? roomAround(block))]).filter(([, props]) => props.length);
+  const stuck = (words) => LOOSE.some(([, , such]) => such.test(words));
+  // The words laid out in a block, those in the blocks in it left out (`nodes`), and what they say as its lines run on
+  // (`said`): what is in a link or set in bold goes on without a space, and there is one where a line may end though none
+  // is written there, at <br> and at a picture or a box laid among them. (iOS makes a link of each telephone number once
+  // a page has loaded. Two names with theirs, held together by brackets and commas, were in five pieces by then, none of
+  // them twenty letters long, and ran on out of their box under the strip: his screenshot, 12-31.)
+  const APART = /^(w?br|img|svg|video|audio|canvas|iframe|object|embed)$/;
+  function saidIn(block, all = { said: "", nodes: [] }) {
+    for (const n of block.childNodes) {
+      if (n.nodeType === Node.TEXT_NODE) { all.said += n.data; if (/\S/.test(n.data)) all.nodes.push(n); }
+      if (n.nodeType !== Node.ELEMENT_NODE) continue;
+      const { display } = getComputedStyle(n);
+      if (display === "contents" || (display === "inline" && !APART.test(n.localName))) saidIn(n, all);
+      else if (display !== "none") all.said += " ";
+    }
+    return all;
+  }
+  // Lets those of some blocks wrap that end further in for it: what was set, each with what it was set on. (What slides
+  // is told once all of them are: three paragraphs in a box that is scrolled sideways had each been held for the two
+  // others.) `room`: how much further out a block would end without the room it has from us.
+  let loosed = new Set();  // the blocks whose words may end a line anywhere
+  function loosen(blocks, room) {
+    const done = [...blocks].map((block) => [block, loosenOne(block, room ?? roomAround(block))]).filter(([, props]) => props.length);
     const back = new Set(done.filter(([block]) => carouselOf(block)));
     for (const [block, props] of back) unsetProps(block, props);
-    return done.filter((one) => !back.has(one));
+    const kept = done.filter((one) => !back.has(one)), split = kept.filter(([, props]) => props.includes("overflow-wrap")).map(([block]) => block);
+    for (const block of split) loosed.add(block);
+    return [...kept, ...split.flatMap(keepWhole)];
   }
+  // A telephone number in one of those goes on to the next line whole: held on one line, so that the bracket after it goes
+  // with it. (Right beside another, in a row of cells and in a box with less room than it takes, as a box laid among the
+  // words: Safari ends no line between two held on one, a cell is no narrower than what is, and a line may still end in
+  // one laid so that has no room for it.)
+  const numbersIn = (block) => [...block.querySelectorAll("a[href^='tel:']")].filter((a) => {
+    const { display, whiteSpace } = getComputedStyle(a);
+    return display === "inline" && whiteSpace !== "nowrap" && /^\S+$/.test(a.textContent);
+  });
+  const keepWhole = (block) => {
+    const numbers = numbersIn(block), { left, right } = numbers.length ? insideOf(block) : {};
+    const props = numbers.map((a) => ([a.previousSibling, a.nextSibling].some((n) => n && n.localName === "a") || a.closest("td:not(:only-child)")
+      || [...a.getClientRects()].reduce((w, q) => w + q.width, 0) > right - left ? ["display", "inline-block"] : ["white-space", "nowrap"]));
+    numbers.forEach((a, i) => setProp(a, ...props[i]));
+    return numbers.map((a, i) => [a, [props[i][0]]]);
+  };
   function roomAround(e) {
     if (strip.side === "both") return strip.gap;
     for (; e; e = up(e)) if (insets.has(e)) return strip.gap;
     return 0;
   }
-  function loosenOne(block, nodes, room) {
-    if (!nodes.some(stuck)) return [];
+  function loosenOne(block, room) {
+    if (!stuck(block.textContent)) return [];
+    const { said, nodes } = saidIn(block);
+    if (!stuck(said)) return [];
     const band = clearBand(), { lo, hi, max } = band, { hidden } = reach(band), own = getComputedStyle(block), roomy = () => block.getBoundingClientRect().width >= 100;
     let t = textBox(nodes);
     const runsOut = () => {
@@ -4858,7 +4895,7 @@
     for (let e = block; c && e && e !== c; e = up(e)) if (Math.abs(overBy(e, getComputedStyle(e), e.offsetWidth)[0]) > 0.5 || e.getAnimations().some((a) => a.playState === "running")) return [];
     const ours = [];
     for (const [p, v, such] of LOOSE) {
-      if (p in (fixed.get(block) || {}) || !nodes.some((n) => such.test(n.data))) continue;
+      if (p in (fixed.get(block) || {}) || !such.test(said)) continue;
       setProp(block, p, v);
       const now = textBox(nodes);
       // (Nor by a letter or two a line, in a cell the rest of its row leaves no more for.)
@@ -4874,47 +4911,51 @@
   // as wide as it was then.)
   let goneThrough = new WeakMap();  // box scrolled sideways -> how wide what it holds was then
   function stuckIn(roots, end) {
-    const blockOf = blockFinder(), out = new Map(), walked = new Set(), seen = new Set(), { lo, hi } = clearBand();
+    const blockOf = blockFinder(), out = new Set(), walked = new Set(), seen = new Set(), { lo, hi } = clearBand();
+    let before = "";  // the letters that go right on into the next words, out of a link or into one (see saidIn)
     const goInto = (e) => {
       if (walked.has(e) || SILENT.test(e.localName) || e.hasAttribute(MARK) || inClosed(e) || writes(e) || (e.hasAttribute("hidden") && foldedAway(e))) return false;
       const w = e.clientWidth, wide = e.scrollWidth;
+      if (w || APART.test(e.localName)) before = "";
       if (!w) return e.getClientRects().length > 0 || getComputedStyle(e).display === "contents";
       if (wide <= w + 1) return e.getBoundingClientRect().right > end + 1;
       if (/auto|scroll/.test(getComputedStyle(e).overflowX)) { if (goneThrough.get(e) === wide) return false; if (!moving()) goneThrough.set(e, wide); }
       return true;
     };
     const filter = { acceptNode(n) {
-      if (n.nodeType !== Node.ELEMENT_NODE) return stuck(n) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+      if (n.nodeType !== Node.ELEMENT_NODE) {
+        const words = before + n.data;
+        before = /\S*$/.exec(words.slice(-20))[0];
+        return stuck(words) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+      }
       if (!goInto(n)) return NodeFilter.FILTER_REJECT;
       walked.add(n);
       return NodeFilter.FILTER_SKIP;
     } };
     for (const root of roots) {
       if (walked.has(root)) continue;
+      before = "";
       const walk = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, filter);
       while (walk.nextNode()) {
         const block = blockOf(walk.currentNode.parentElement);
         if (!block || seen.has(block)) continue;
         seen.add(block);
-        if (block.scrollWidth > block.clientWidth + 1 || block.clientWidth > hi - lo) out.set(block, wordsOf(block, blockOf));  // (the rest have theirs inside)
+        if (block.scrollWidth > block.clientWidth + 1 || block.clientWidth > hi - lo) out.add(block);  // (the rest have theirs inside)
       }
     }
     return out;
   }
-  // All the words laid out in a block, those in the blocks in it left out.
-  function wordsOf(block, blockOf) {
-    const walk = document.createTreeWalker(block, NodeFilter.SHOW_TEXT), out = [];
-    while (walk.nextNode()) { const n = walk.currentNode; if (/\S/.test(n.data) && blockOf(n.parentElement) === block) out.push(n); }
-    return out;
-  }
-  // Lets wrap what runs on past `end` in some boxes, what shows held where it is (`hold`: see anchorNow). While the page
-  // moves, only what starts on the screen or below: that moves nothing but what follows it, and what is above would take
-  // scrolling the page to hold it (see fitLines).
-  function loosenIn(roots, end, hold = null) {
-    const on = moving(), found = [...stuckIn(roots, end)].filter(([block]) => !on || block.getBoundingClientRect().top > -1);
-    if (!found.length) return;
+  // Lets wrap what runs on past `end` in some boxes, and keeps whole the numbers that have become links since in some let
+  // wrap before (`linked`), what shows held where it is (`hold`: see anchorNow). While the page moves, only what starts on
+  // the screen or below: that moves nothing but what follows it, and what is above would take scrolling the page to hold
+  // it (see fitLines).
+  function loosenIn(roots, end, hold = null, linked = []) {
+    const on = moving(), free = (block) => !on || block.getBoundingClientRect().top > -1;
+    const found = [...stuckIn(roots, end)].filter(free), split = linked.filter((block) => numbersIn(block).length && free(block));
+    if (!found.length && !split.length) return;
     const anchor = hold && !on ? hold() : null;
     loosen(found);
+    split.forEach(keepWhole);
     keepAnchor(anchor);
   }
   // And past the screen's edge anywhere in the page, before it is told how wide the page is, or in what came into it or
@@ -4924,10 +4965,14 @@
   let wideThen = 0;  // how wide the page was once gone through (see checkBars)
   function loosenPage(news = null) {
     const { max } = clearBand(), { body } = document, held = strip.side === "both", past = (e) => e.scrollWidth > e.clientWidth + 1 || e.getBoundingClientRect().right > max + 1;
-    const roots = news ? news.map((n) => (n.nodeType === Node.ELEMENT_NODE ? n : n.parentElement)).filter((e) => e && e.isConnected && (held || past(e))) : [body];
+    // (A piece of a line by the box it is laid in: the letters on either side of it may go right on into its own.)
+    const laidIn = (n) => { let e = n.nodeType === Node.ELEMENT_NODE ? n : n.parentElement; while (e && !e.clientWidth && e.getClientRects().length) e = e.parentElement; return e; };
+    const roots = news ? news.map(laidIn).filter((e) => e && e.isConnected && (held || past(e))) : [body];
     const all = held && (!!news || goneThrough.get(body) !== body.clientWidth);
     if (!news) goneThrough.set(body, body.clientWidth);
-    loosenIn(roots, all ? -Infinity : max, () => anchorNow(news && ((el) => !news.some((n) => n.contains(el)))));
+    for (const block of loosed) if (!block.isConnected || !("overflow-wrap" in (fixed.get(block) || {}))) loosed.delete(block);
+    const linked = [...loosed].filter((block) => !news || news.some((n) => block.contains(n)));
+    loosenIn(roots, all ? -Infinity : max, () => anchorNow(news && ((el) => !news.some((n) => n.contains(el)))), linked);
     if (!news) wideThen = document.documentElement.scrollWidth;
   }
 
@@ -4935,7 +4980,7 @@
   // lets those wrap that can't, and says whether it did.
   function lineBlocks(hidden, onScreen, loosened) {
     const blockOf = blockFinder();
-    const byBlock = new Map(), rects = new Map();
+    const byBlock = new Map(), runOut = new Set(), rects = new Map();
     const rectOf = (e) => { let r = rects.get(e); if (!r) rects.set(e, (r = e.getBoundingClientRect())); return r; };
     const filter = {
       acceptNode(n) {
@@ -4972,19 +5017,24 @@
       const p = n.parentElement;
       if (!p) continue;
       const pr = rectOf(p), tall = pr.height < 6 && rolledUp(p) ? p.scrollHeight : pr.height;
-      if (!onScreen({ left: pr.left, right: pr.right, top: pr.top, bottom: pr.top + tall, width: pr.width, height: tall }) || !hidden(pr.left, pr.right)) continue;
+      if (!onScreen({ left: pr.left, right: pr.right, top: pr.top, bottom: pr.top + tall, width: pr.width, height: tall })) continue;
+      const clear = !hidden(pr.left, pr.right);
+      if (clear && p.scrollWidth <= p.clientWidth + 1) continue;
       const block = blockOf(p);
       if (!block || insets.has(block)) continue;
+      if (clear) { runOut.add(block); continue; }
       if (!byBlock.has(block)) byBlock.set(block, []);
       byBlock.get(block).push(n);
     }
+    // (Out of a box that ends before the strip by itself: such words need no room, only to be let wrap.)
+    for (const block of runOut) if (!byBlock.has(block)) loosened(block);
     const single = new Map(), multi = new Map(), long = new Map();
     for (const [block, nodes] of byBlock) {
       let b = block.getBoundingClientRect();
       if (b.height < 6 && !rolledUp(block)) continue;  // text kept for screen readers
       let t = textBox(nodes, block);
       if (!t || !hidden(t.left, t.right)) continue;
-      if (loosened(block, nodes)) { b = block.getBoundingClientRect(); t = textBox(nodes, block); if (!hidden(t.left, t.right)) continue; }
+      if (loosened(block)) { b = block.getBoundingClientRect(); t = textBox(nodes, block); if (!hidden(t.left, t.right)) continue; }
       if (t.lines === 1 && b.height <= 160) { single.set(block, nodes); continue; }
       // Running text is wide and stays inside its block; words stacked in a narrow box or pushed out of it are an
       // icon's label kept for screen readers. Many lines of it around pictures are an article's body, as is a sentence
@@ -6140,10 +6190,10 @@
       readAnew(band, (box) => usable(box) && (!pass || pass.clear(box.getBoundingClientRect())) && !onTheirWay().some((e) => e.contains(box)), came, !pass, goneBy);
     }
     // (Words that can't wrap are let first: laid out in lines, they are given room as any others.)
-    const loosened = (block, nodes) => {
-      if (!nodes.some(stuck) || !usable(block) || (pass && !pass.clear(block.getBoundingClientRect()))) return false;
+    const loosened = (block) => {
+      if (!stuck(block.textContent) || !usable(block) || (pass && !pass.clear(block.getBoundingClientRect()))) return false;
       if (!anchor && hold) anchor = hold();
-      return loosen([[block, nodes]]).length > 0;
+      return loosen([block]).length > 0;
     };
     const { single, multi, long } = lineBlocks(hidden, onScreen, loosened);
     let lasting = new Map([...multi, ...single]);
@@ -6204,11 +6254,11 @@
       // (It came in where it ran past: beside another window, on each side it did.)
       const stood = () => was && now && (both ? (was.right > hi + 1 && now.right > was.right - 0.5) || (was.left < lo - 1 && now.left < was.left + 0.5)
         : right ? now.right > was.right - 0.5 : now.left < was.left + 0.5);
-      const loose = loosen([[block, nodes]], strip.gap).flatMap(([, props]) => props);  // (they fitted in the wider box, on a line that can't wrap)
+      const loose = loosen([block], strip.gap);  // (they fitted in the wider box, on a line that can't wrap)
       if (loose.length) now = textBox(nodes, block);
       const stays = stood();
       if (("max-width" in room.props && single.has(block) && (now || { lines: 1 }).lines > 1) || (right && !link && !held && heldText(block)) || stays || !keepShape(shapes)) {
-        unsetProps(block, [...Object.keys(room.props), ...loose]);
+        for (const [e, props] of [[block, Object.keys(room.props)], ...loose]) unsetProps(e, props);
         return;
       }
       insets.set(block, nodes);
