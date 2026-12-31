@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DuoWide
 // @namespace    https://github.com/hyungchulc/duowide
-// @version      2.0.31
+// @version      2.0.32
 // @description  Lets web pages use the whole iPhone Duo outer screen in Safari, under the side strip, and keeps what you tap clear of the strip.
 // @author       hyungchulc
 // @homepageURL  https://github.com/hyungchulc/duowide
@@ -2343,6 +2343,7 @@
     for (const [el, saved] of fixed) unsetProps(el, Object.keys(saved));
     fixed.clear();
     movers = [];
+    cameFrom = new WeakMap();
     writers.clear();
     bars.clear();
     holds.clear();
@@ -6487,6 +6488,68 @@
       !(stuck.length && [yardOf(k), listOf(k)].some((box) => box && stuck.some((el) => box.contains(el))))).flatMap(([, ms]) => ms);
   }
 
+  // The row of a list something is in: one of the boxes one under another in one box, of one tag and kind (their first
+  // class, or list items), starting at one left edge.
+  const kindOf = (e) => `${e.localName}.${e.classList[0]}`;
+  const likeRow = (a) => { const kind = kindOf(a), left = a.getBoundingClientRect().left; return (s) => kindOf(s) === kind && Math.abs(s.getBoundingClientRect().left - left) < 1; };
+  function itemOf(el) {
+    for (let a = el; a.parentElement && a.parentElement !== document.body; a = a.parentElement) {
+      if (!a.classList[0] && a.localName !== "li") continue;
+      const like = likeRow(a);
+      for (let s = a.parentElement.firstElementChild; s; s = s.nextElementSibling) if (s !== a && like(s)) return a;
+    }
+    return null;
+  }
+  // The ends of such rows go alike too. Each value on chatgpt.com's profile page is a button, all of them ending at one
+  // line: those that showed next to nothing of themselves beside the strip came in, and the longest one, wide enough to
+  // be pressed on what showed of it, stood on under the strip by itself, half its words gone (his screenshot, 12-31:
+  // "저것만 왜 저러냐"). So one that reaches under the strip at all comes in with those of the other rows.
+  // What stands in each row of its list where `el` does in its own: the boxes on the way there counted from the strip's
+  // side, and of the same kinds (the parts of a page may be rows of one class that hold anything). It may be of another
+  // tag, or lie less deep: words that are no button. (`seen`: what one look has asked for.)
+  function rowEnds(el, R, seen) {
+    const item = itemOf(el);
+    if (!item || item === el) return null;
+    const nth = (all, n) => all[R ? all.length - 1 - n : n], way = [], list = item.parentElement;
+    for (let e = el, box = e.parentElement; e !== item; e = box, box = e.parentElement) { let n = 0; while (nth(box.children, n) !== e) n++; way.unshift([n, kindOf(box)]); }
+    const key = [Math.round(item.getBoundingClientRect().left), ...way].join();
+    if (!seen.has(list)) seen.set(list, new Map());
+    const places = seen.get(list);
+    if (!places.has(key)) {
+      const ends = [...list.children].filter(likeRow(item)).map((row) => {
+        let at = row;
+        for (const [n, kind] of way) {
+          const next = nth(at.children, n);
+          if (!next || at.matches(CONTROL)) break;
+          if (kindOf(at) !== kind) return { row, at: row };
+          at = next;
+        }
+        return { row, at };
+      });
+      places.set(key, { ends: ends.filter(({ row, at }) => at !== row), led: new Map() });
+    }
+    return { item, place: places.get(key) };
+  }
+  let cameFrom = new WeakMap();  // what was brought in from under the strip -> where it ended there, on that side
+  // Its row, and the others whose end is brought in from the line `el` ends at: it is there to be, or it was. (Those
+  // further on than a look reaches count as well: a long list goes alike from the start. And its own once it came in.)
+  function broughtIn(el, { covered, hidden, toRight }, seen, leave = () => false) {
+    const r = el.getBoundingClientRect(), R = toRight(r), line = R ? r.right : r.left, key = Math.round(line), { item, place } = rowEnds(el, R, seen) || {};
+    if (!item) return null;
+    const from = (c) => cameFrom.has(c) && Math.abs(cameFrom.get(c) - line) <= 1;
+    if (!place.led.has(key)) place.led.set(key, place.ends.filter(({ row, at }) => {
+      const c = at.closest(CONTROL);
+      if (!c || c === row || !row.contains(c) || !inLayout(c) || !shows(c)) return false;
+      const q = c.getBoundingClientRect();
+      if (q.width < 1 || q.height < 1) return false;
+      if (Math.abs((R ? q.right : q.left) - line) > 1) return from(c) && !hidden(q.left, q.right);
+      return (c.matches(FIELD) ? hidden(q.left, q.right) : covered(q)) && !leave(c);
+    }).map(({ row }) => row));
+    let rows = place.led.get(key).filter((row) => row !== item);
+    if (!rows.length && from(el)) rows = [item];
+    return rows.length ? { item, place, rows } : null;
+  }
+
   function scanMovers(band, boxes, pass = null) {
     // (With `pass`, a pass over part of the page that does not show, a few screens below it as the page goes down or
     // above what the look covered while it stands still, what is in place already left as it is: see pastShown.)
@@ -6589,8 +6652,10 @@
     // It is pressed on the part that shows, if that is as wide as the smallest button (a big one half under the strip,
     // a grid's last column, is pressed beside it) or most of a small one; a wide one shows its end (a row's ›, a
     // team's logo) under the strip with the words.
-    const lostUnder = (el, r) => onScreen(r) && (el.matches(FIELD) || fieldFrames.has(el) ? hidden(r.left, r.right) : covered(r));
-    const stuckControl = (el) => { const r = el.getBoundingClientRect(); return lostUnder(el, r) && !cutOff(el, r); };
+    // (Not one that goes with the ends of the other rows of its list, see broughtIn: that comes in whole.)
+    const mates = new Map();  // such an end -> its own row (item), and those it goes with (rows)
+    const lostUnder = (el, r) => onScreen(r) && (el.matches(FIELD) || fieldFrames.has(el) || mates.has(el) ? hidden(r.left, r.right) : covered(r));
+    const stuckControl = (el, r = el.getBoundingClientRect()) => lostUnder(el, r) && !cutOff(el, r);
     const asked = (el) => (!ahead || !pass.only || pass.only(el)) && !goesAlong(el, goneBy);  // (a pass over some boxes only: what is in those)
     const usable = (el, words = false) => asked(el) && !inFixed(el, boxes) && !carouselOf(el) && (shows(el) || (words && waitsThere(el))) && !cutOff(el);
 
@@ -6699,8 +6764,10 @@
     part("words");
 
     // Read everything first and write afterwards, so the page lays out a few times per look, not once per item.
-    // linked: words around a link under the strip; tabled: what is under the strip in a table
-    const stuck = new Set(), carousels = new Set(), linked = new Map(), tabled = [];
+    // linked: words around a link under the strip; tabled: what is under the strip in a table; partly: what reaches
+    // under it and is pressed on the part that shows, no taller than a row; further: what is under it further on than
+    // this look goes
+    const stuck = new Set(), carousels = new Set(), linked = new Map(), tabled = [], partly = [], further = [];
     // A link to the page a wider one in its row opens (a list's comment count beside its title, or its picture): the
     // wider one gets the reader there. Links that only act on this page (#, a script's) don't count.
     const here = location.origin + location.pathname + location.search;
@@ -6731,7 +6798,12 @@
         continue;
       }
       // Most are clear of the strip: that is the quickest thing to look at.
-      if (!stuckControl(el) || !asked(el) || (ahead && !pass.clear(el.getBoundingClientRect()))) continue;
+      const r = el.getBoundingClientRect();
+      if (!stuckControl(el, r)) {
+        if (r.width >= 1 && r.width < hi - lo && r.height <= 64 && hidden(r.left, r.right)) { if (onScreen(r)) partly.push(el); else if (!near(r) && covered(r)) further.push(el); }
+        continue;
+      }
+      if (!asked(el) || (ahead && !pass.clear(r))) continue;
       // One inside another stuck one moves with it. Inside one that shows (a card that is a link), a button of its own
       // on its edge (a "more" over its clamped lines, a bookmark) is pressed on its own; a link in it (a list row's
       // nickname) stays with it, as the small words at the end of a row do. In a region the keyboard reaches (see
@@ -6834,7 +6906,42 @@
       for (const [block, nodes] of linked) if (![...tablesIn].some((t) => t.contains(block))) giveRoom(block, nodes, true);
       if (!ahead) keepAnchor(at);
     }
-    const items = [...stuck].sort(before);
+    // The ends of rows that come in with those of the others (see broughtIn): what is pressed, and in a row that has
+    // nothing there to press, a word or two or an icon. (Not in a table: it comes in whole, its columns as they are.)
+    const endOf = (r) => (toRight(r) ? r.right : r.left), seenEnds = new Map();
+    const goAlong = (el, { item, place, rows }) => {
+      const r = el.getBoundingClientRect();
+      if (stuck.has(el) || mates.has(el) || !onScreen(r) || !hidden(r.left, r.right) || (ahead && !pass.clear(r)) || !usable(el)) return;
+      if (place.apart === undefined) place.apart = !!(el.closest("table") || scrollerBeside(el) || rowScroller(el, lo, hi));  // (as the others there are)
+      if (place.apart) return;
+      trace(el, "goes along", item, rows.length);
+      mates.set(el, { item, rows });
+    };
+    for (const el of partly) {
+      const by = broughtIn(el, { covered, hidden, toRight }, seenEnds, sideDoor);
+      if (by && !el.parentElement.closest(CONTROL) && !inText(el) && !sideDoor(el)) goAlong(el, by);
+    }
+    let last = null;  // (one of many alike in one list is enough to go by)
+    for (const el of wideText() ? [] : [...stuck, ...(ahead ? movers : kept).map((m) => m.of), ...further]) {
+      if (!el || !el.isConnected || (last && !stuck.has(el) && el.className === last.el.className && last.list.contains(el))) continue;
+      const r = el.getBoundingClientRect(), under = hidden(r.left, r.right), line = under ? endOf(r) : cameFrom.get(el);
+      const { item, place } = (line !== undefined && rowEnds(el, under ? toRight(r) : right, seenEnds)) || {};
+      if (!item) continue;
+      last = { el, list: item.parentElement };
+      if (place.words === Math.round(line)) continue;
+      place.words = Math.round(line);
+      for (const { row, at } of place.ends) {
+        const q = at.getBoundingClientRect();
+        if (!onScreen(q) || Math.abs(endOf(q) - line) > 1 || q.width >= (hi - lo) / 2 || q.height > 64 || at.closest(CONTROL) || at.querySelector(CONTROL)) continue;
+        if (/\S/.test(at.textContent) || at.matches("svg, img") || at.querySelector("svg, img")) goAlong(at, { item: row, place, rows: [item] });
+      }
+    }
+    const items = [...stuck, ...mates.keys()].sort(before), matesLast = (a, b) => mates.has(a) - mates.has(b);
+    const cameAt = new Map(items.map((el) => [el, endOf(el.getBoundingClientRect())]));
+    // (Such an end has room made for it in its own row only, and nothing there gives way that didn't for the others'.)
+    const within = (el, row) => !mates.has(el) || (row !== el && mates.get(el).item.contains(row));
+    const asOthers = (el, did) => !mates.has(el) || mates.get(el).rows.some(did);
+    const gaveForGood = (row) => [...roomed.keys()].some((box) => row.contains(box));
     part("found");
     // Not stuck any more once a row made room for it, or once it rides in a carousel (a row of tabs that ended before the
     // strip now slides them): it is swiped out from under the strip.
@@ -6900,6 +7007,7 @@
       const parts = drawnOn(el);
       for (const row of rowsOf(el, lo, hi)) {
         if (padded.has(row)) break;
+        if (!within(el, row)) continue;
         const b = row.getBoundingClientRect(), R = toRight(el.getBoundingClientRect());
         const was = edge(el, R), seen = marks(row, b.top, b.bottom, el);
         if (!seen) { trace(el, "pad", row, "too much to read"); continue; }
@@ -6928,15 +7036,16 @@
           const fresh = now && worse(overlaps(loose(seen), null, true), overlaps(loose(now), null, true)), split = now && broken(loose(seen), loose(now)), small = now && shrunk(seen, now);
           const lost = now && gone(loose(seen), loose(now)), left = apart(el, parts);
           if (left) behind = true;
-          trace(el, "pad", row, narrow ? "narrowed" : "padded", moved ? "moved" : "not moved", same ? "" : "text rewrapped", split ? "words broken" : "", small ? "picture shrunk or moved" : "", lost ? "gone from sight" : "", left ? "drawn apart" : "", alone ? "only what is laid over it" : cut ? "colors cut short" : "", now && (fresh ? "new overlap" : "no new overlap"), dbg && dbg.trace && now && fresh ? newPairs(seen, now, null, true) : "");
-          if (moved && same && now && !fresh && !split && !small && !lost && !left && !cut) {
+          const part = mates.has(el) && stillStuck(el);
+          trace(el, "pad", row, narrow ? "narrowed" : "padded", moved ? "moved" : "not moved", part ? "not all of it in" : "", same ? "" : "text rewrapped", split ? "words broken" : "", small ? "picture shrunk or moved" : "", lost ? "gone from sight" : "", left ? "drawn apart" : "", alone ? "only what is laid over it" : cut ? "colors cut short" : "", now && (fresh ? "new overlap" : "no new overlap"), dbg && dbg.trace && now && fresh ? newPairs(seen, now, null, true) : "");
+          if (moved && !part && same && now && !fresh && !split && !small && !lost && !left && !cut) {
             pads.push({ el: row, ...room, of: el });
             padded.add(row);
             done = true;
             break;
           }
-          if (cut && moved && same && now && !fresh && !split && !small && !lost && !left && !cutting.has(el)) cutting.set(el, { row, props: room.props });
-          if (moved && same && now && !fresh && !split && !small && !left && !lossy.has(el)) lossy.set(el, { row, again: () => makeRoom(row, need(row.getBoundingClientRect()), true, false, narrow, tallToo) });
+          if (cut && moved && !part && same && now && !fresh && !split && !small && !lost && !left && !cutting.has(el)) cutting.set(el, { row, props: room.props });
+          if (moved && !part && same && now && !fresh && !split && !small && !left && !lossy.has(el)) lossy.set(el, { row, again: () => makeRoom(row, need(row.getBoundingClientRect()), true, false, narrow, tallToo) });
           unsetProps(row, Object.keys(room.props));
         }
         if (done) break;
@@ -6946,17 +7055,8 @@
     // Items of one list look alike (a notification list's cards): where room in some brings their controls in while the
     // controls of others still lie under the strip (room there would re-wrap or hide some of their words), those give
     // their room back and all of them slide their controls over, below, rather than every other card ending before the
-    // strip. One that then can't slide over takes its room again. Items are boxes one under another in one box, of one
-    // tag and kind (their first class, or list items), starting at one left edge.
-    const itemOf = (el) => {
-      for (let a = el; a.parentElement && a.parentElement !== document.body; a = a.parentElement) {
-        const kind = a.classList[0];
-        if (!kind && a.localName !== "li") continue;
-        const left = a.getBoundingClientRect().left;
-        if ([...a.parentElement.children].some((s) => s !== a && s.localName === a.localName && s.classList[0] === kind && Math.abs(s.getBoundingClientRect().left - left) < 1)) return a;
-      }
-      return null;
-    };
+    // strip. One that then can't slide over takes its room again. (One that only goes along with the ends of the others
+    // slides over with them, but has none of them do so.)
     part("rows");
     const lists = new Map();  // a list -> its items here with their controls, whether room brought some in, whether some are out
     for (const el of items) {
@@ -6964,9 +7064,10 @@
       if (!item) continue;
       const list = lists.get(item.parentElement) || { els: [], roomy: false, out: false };
       list.els.push([el, item]);
+      lists.set(item.parentElement, list);
+      if (mates.has(el)) continue;
       if (stillStuck(el)) list.out = true;
       else if (pads.some((m) => item.contains(m.el) && m.el.contains(el))) list.roomy = true;
-      lists.set(item.parentElement, list);
     }
     const alike = new Map();  // a control that slides over with the rest of its list -> the room its item gave back
     for (const { els, roomy, out } of lists.values()) {
@@ -7022,6 +7123,7 @@
         Math.min(m.q.bottom, q.bottom) - Math.max(m.q.top, q.top) > 0.5 * Math.min(m.q.height, q.height)).map((m) => m.node));
       for (const row of rowsOf(el, lo, hi, windowHeight())) {
         if (padded.has(row)) break;
+        if (!within(el, row)) continue;
         const b = row.getBoundingClientRect();
         const seen = marks(row, b.top, b.bottom, el);
         if (!seen) continue;
@@ -7082,7 +7184,7 @@
           if (!stuck && !narrow && !split) break;  // (in, the words whole and about as wide as they were: running on is no help)
         }
       }
-      if (!tight || (cutting.get(el) || {}).ended) return false;
+      if (!tight || (cutting.get(el) || {}).ended || mates.has(el)) return false;
       for (const [p, v] of Object.entries(tight.props)) setProp(tight.row, p, v, "");
       trace(el, "room for good", tight.row, "words squeezed, taken: nothing better");
       roomFor(tight.row, tight.props, undefined, el);
@@ -7090,7 +7192,7 @@
     };
     part("lists");
     let held = anchorNow(), grew = false;
-    for (const el of items) if (stillStuck(el) && !alike.has(el) && forGood(el)) grew = true;
+    for (const el of [...items].sort(matesLast)) if (stillStuck(el) && !alike.has(el) && asOthers(el, gaveForGood) && forGood(el)) grew = true;
     if (!ahead && (grew || stood)) keepAnchor(stood || held);
     part("for good");
 
@@ -7110,6 +7212,7 @@
     const away = (r) => r.left < min - 0.5 || r.right > max + 0.5;
     const together = new Map();  // a group -> how far it slides with those beside it
     const placed = [...groups].map((g) => { const r = g.getBoundingClientRect(); return { g, r, dx: slideOf(r) }; }).filter((p) => !away(p.r));
+    for (const { g, r } of placed) if (!cameAt.has(g)) cameAt.set(g, endOf(r));
     const beside = (a, b) => a.g.parentElement === b.g.parentElement && Math.abs(a.dx) >= 0.5 && Math.sign(a.dx) === Math.sign(b.dx) &&
       Math.max(a.r.left, b.r.left) - Math.min(a.r.right, b.r.right) < pt(TAP) &&
       Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top) >= 0.6 * Math.min(a.r.height, b.r.height);
@@ -7156,8 +7259,10 @@
       if ([...groups].some((o) => o !== g0 && o.contains(g0))) continue;
       // (A table's cell keeps its column: it doesn't slide, and what slides inside one stays in it.)
       const cell = g0.closest("td, th"), cellBox = cell && cell.getBoundingClientRect();
+      const own = items.filter((el) => g0.contains(el)), alone = own.length > 0 && own.every((el) => mates.has(el)) && mates.get(own[0]).item;
       for (let g = g0, steps = 0; g && g !== document.body && steps < 4 && !tried.has(g); g = g.parentElement, steps++) {
         if (cell && g.contains(cell)) { trace(g0, "shift", g, "a table's cell"); break; }
+        if (alone && !alone.contains(g)) { trace(g0, "shift", g, "more than its row"); break; }
         tried.add(g);
         const cs = getComputedStyle(g);
         // (One the page moves itself by its translate keeps its place among the rest, which its margins would move too.)
@@ -7338,7 +7443,7 @@
     grew = false;
     for (const [el, pad] of alike) {
       if (!stillStuck(el)) continue;
-      if (!pad) { if (forGood(el)) grew = true; continue; }
+      if (!pad) { if (asOthers(el, gaveForGood) && forGood(el)) grew = true; continue; }
       if (padded.has(pad.el)) continue;
       putPad(pad);
       trace(el, "pad", pad.el, "taken again: it can't slide over");
@@ -7352,8 +7457,9 @@
     // that room gives its place back, the room bringing it in as well (it would move twice), or the room isn't taken.
     held = anchorNow();
     grew = false;
-    for (const [el, { row, props, gap, good, ended }] of cutting) {
-      if (!stillStuck(el) || padded.has(row) || insets.has(row)) continue;
+    const gaveUp = (row) => gaveForGood(row) || pads.some((m) => m.poor && row.contains(m.el));
+    for (const [el, { row, props, gap, good, ended }] of [...cutting].sort(([a], [b]) => matesLast(a, b))) {
+      if (!stillStuck(el) || padded.has(row) || insets.has(row) || !asOthers(el, gaveUp)) continue;
       const inner = shifts.filter((s) => row.contains(s.el)), made = pads.filter((m) => m.by && inner.some((s) => s.el === m.by));
       for (const s of [...inner, ...made]) unsetProps(s.el, Object.keys(s.props));
       for (const [p, v] of Object.entries(props)) setProp(row, p, v, "");
@@ -7370,8 +7476,8 @@
     if (!ahead && grew) keepAnchor(held);
     // Room that hides some of its row (see gone) is the last resort, for a control nothing else brought in: the page
     // itself hides those on a phone that narrow, and the control can be pressed.
-    for (const [el, { row, again }] of lossy) {
-      if (!stillStuck(el) || padded.has(row)) continue;
+    for (const [el, { row, again }] of [...lossy].sort(([a], [b]) => matesLast(a, b))) {
+      if (!stillStuck(el) || padded.has(row) || !asOthers(el, gaveUp)) continue;
       const room = again();
       if (!room) continue;
       trace(el, "pad", row, "hiding some of it: nothing else brings it in");
@@ -7538,6 +7644,7 @@
       if (!ahead || m.colors === undefined) m.colors = m.row && m.of && coming() ? colorsIn(m.of, m.el) : undefined;
       if (!m.lay) m.lay = layOf(m, yards);
     }
+    for (const [el, at] of cameAt) { const r = el.getBoundingClientRect(); if (!hidden(r.left, r.right)) cameFrom.set(el, at); }
     if (!ahead) leftUnder = new Map([...[...leftUnder].filter(([el]) => el.isConnected && goesAlong(el, goneBy)), ...[...underNow()].filter(([el]) => !goesAlong(el, goneBy))]);
     part("placed");
     if (parts) dbg.parts.push([Math.round(scrollY), ahead ? "pass" : "look", items.length, parts.ms]);
@@ -8299,12 +8406,12 @@
     });
   }
   function fitNew(came, t0) {
-    const band = clearBand(), { onScreen, hidden, covered } = reach(band, soonThere()), half = (band.hi - band.lo) / 2, goneBy = goneOver();
+    const band = clearBand(), to = reach(band, soonThere()), { onScreen, hidden, covered } = to, half = (band.hi - band.lo) / 2, goneBy = goneOver(), seenEnds = new Map();
     const inBar = (e, how) => { for (let a = e; a && a !== document.body; a = up(a)) if (!pages.has(a) && getComputedStyle(a).position === how) return true; return false; };
     const under = (e) => {
       const q = e.getBoundingClientRect();
       if (!e.isConnected || !onScreen(q) || !hidden(q.left, q.right) || (e.checkVisibility && !e.checkVisibility({ visibilityProperty: true })) || goesAlong(e, goneBy)) return false;
-      if (e.matches(FIELD) || writes(e) || (e.matches(CONTROL) && covered(q) && !inText(e))) return true;
+      if (e.matches(FIELD) || writes(e) || (e.matches(CONTROL) && !inText(e) && (covered(q) || (q.width < 2 * half && q.height <= 64 && broughtIn(e, to, seenEnds))))) return true;
       if (e.matches(MEDIA)) return playsAt(q) && !insets.has(e) && !!playerOf(e) && !staysWide(e) && !inBar(e, "fixed");
       // (A bar fixed on the screen is fitted whole, see clearBar; an icon goes as a button in one that sticks, see iconButtons.)
       return q.width < half && (inBar(e, "fixed") || (e.matches("svg, img") && q.width <= ICON && q.height <= ICON && !e.closest(CONTROL) && inBar(e, "sticky")));
